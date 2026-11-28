@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   onSnapshot,
   query,
   serverTimestamp,
@@ -8,8 +9,10 @@ import {
   Unsubscribe,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
-import { CallCandidate, CallMode, CallSession, CallStateStatus, LIMITS } from '../types/chat';
+import { AppLanguage, CallCandidate, CallMode, CallSession, CallStateStatus, LIMITS } from '../types/chat';
+import { CallLogPayload, encodeCallLogText, formatCallLogSummaryText } from './callLog';
 import {
   db,
   handleFirestoreError,
@@ -128,15 +131,18 @@ export async function createCallSession(params: {
 export async function acceptCallSession(params: {
   callId: string;
   answerSdp: string;
+  connectedAtMs?: number;
 }): Promise<void> {
   const ref = doc(db, 'calls', params.callId);
   if (!params.answerSdp || params.answerSdp.length > LIMITS.CALL_SDP_MAX) {
     throw new Error('Call SDP answer exceeded size limit.');
   }
+  const connectedAtMs = Math.max(0, Math.round(params.connectedAtMs ?? Date.now()));
   try {
     await updateDoc(ref, {
       answerSdp: params.answerSdp,
       status: 'connected' as CallStateStatus,
+      connectedAtMs,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -147,15 +153,76 @@ export async function acceptCallSession(params: {
 export async function updateCallStatus(params: {
   callId: string;
   status: Extract<CallStateStatus, 'declined' | 'ended' | 'missed'>;
+  connectedAtMs?: number | null;
+  endedAtMs?: number;
+  durationSec?: number;
 }): Promise<void> {
   const ref = doc(db, 'calls', params.callId);
+  const endedAtMs = Math.max(0, Math.round(params.endedAtMs ?? Date.now()));
+  const durationSec = Math.max(0, Math.min(86400, Math.round(params.durationSec ?? 0)));
+  const payload: Record<string, unknown> = {
+    status: params.status,
+    endedAtMs,
+    durationSec,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof params.connectedAtMs === 'number' && params.connectedAtMs > 0) {
+    payload.connectedAtMs = Math.round(params.connectedAtMs);
+  }
   try {
-    await updateDoc(ref, {
-      status: params.status,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(ref, payload);
   } catch {
     // Call may already be in terminal state ('declined' | 'ended' | 'missed'); ignore cleanly
+  }
+}
+
+export async function recordCallLogMessage(params: {
+  chatId: string;
+  callId: string;
+  senderUid: string;
+  senderName: string;
+  payload: CallLogPayload;
+  lang: AppLanguage;
+}): Promise<void> {
+  if (!params.chatId || !params.callId || !params.senderUid) return;
+  const msgId = `call_${params.callId}`;
+  const msgRef = doc(db, 'chats', params.chatId, 'messages', msgId);
+  const chatRef = doc(db, 'chats', params.chatId);
+
+  try {
+    const existingSnap = await getDoc(msgRef);
+    if (existingSnap.exists()) return;
+
+    const encodedText = sanitizeStr(encodeCallLogText(params.payload), LIMITS.MESSAGE_TEXT_MAX);
+    const previewText = sanitizeStr(
+      formatCallLogSummaryText(params.payload, params.lang),
+      LIMITS.LAST_MESSAGE_MAX
+    );
+
+    const batch = writeBatch(db);
+    batch.set(msgRef, {
+      chatId: params.chatId,
+      senderId: params.senderUid,
+      senderName: sanitizeStr(params.senderName, LIMITS.DISPLAY_NAME_MAX) || 'User',
+      text: encodedText,
+      attachmentType: 'none',
+      attachmentName: '',
+      attachmentMime: '',
+      attachmentSize: 0,
+      attachmentData: '',
+      transport: 'internet',
+      replyToText: '',
+      createdAt: serverTimestamp(),
+    });
+    batch.update(chatRef, {
+      lastMessageText: previewText,
+      lastMessageSenderId: params.senderUid,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch {
+    // Peer device may have created deterministic call_${callId} concurrently; ignore cleanly
   }
 }
 
@@ -215,6 +282,32 @@ export function subscribeIncomingCalls(
         })
         .sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
       onIncoming(incoming);
+    },
+    (err) => {
+      logFirestoreError(err, OperationType.LIST, 'calls');
+    }
+  );
+}
+
+export function subscribeCallHistory(
+  currentUid: string,
+  onHistory: (calls: CallSession[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'calls'),
+    where('participantIds', 'array-contains', currentUid)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs
+        .map((d) => d.data() as CallSession)
+        .sort((a, b) => {
+          const bMs = b.endedAtMs || b.updatedAt?.toMillis?.() || b.createdAt?.toMillis?.() || 0;
+          const aMs = a.endedAtMs || a.updatedAt?.toMillis?.() || a.createdAt?.toMillis?.() || 0;
+          return bMs - aMs;
+        });
+      onHistory(list);
     },
     (err) => {
       logFirestoreError(err, OperationType.LIST, 'calls');

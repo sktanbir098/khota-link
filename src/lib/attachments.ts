@@ -105,8 +105,8 @@ export async function prepareProfileAvatar(fileOrBlob: Blob): Promise<string> {
     const sy = Math.max(0, Math.round((img.height - minSide) / 2));
 
     const maxBytes = 28_000;
-    const dims = [160, 128, 96];
-    const qualities = [0.82, 0.72, 0.62, 0.5];
+    const dims = [240, 192, 160, 128, 96];
+    const qualities = [0.84, 0.75, 0.65, 0.54];
 
     for (const size of dims) {
       const canvas = document.createElement('canvas');

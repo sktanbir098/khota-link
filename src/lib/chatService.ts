@@ -20,6 +20,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { splitDataUrlIntoChunks } from './attachments';
+import { formatCallLogSummaryText, parseCallLogText } from './callLog';
 import { normalizeAppLanguage } from './i18n';
 import {
   AppLanguage,
@@ -153,7 +154,10 @@ function isOfflineNetworkError(err: unknown): boolean {
   );
 }
 
-export async function ensureUserProfile(user: User): Promise<{
+export async function ensureUserProfile(
+  user: User,
+  options?: { birthYear?: number; ageVerified18Plus?: boolean }
+): Promise<{
   publicProfile: UserPublicProfile;
   privateInfo: UserPrivateInfo;
 }> {
@@ -315,6 +319,15 @@ export async function ensureUserProfile(user: User): Promise<{
     };
   }
 
+  const validBirthYear =
+    typeof options?.birthYear === 'number' &&
+    Number.isInteger(options.birthYear) &&
+    options.birthYear >= 1900 &&
+    options.birthYear <= 2030
+      ? options.birthYear
+      : undefined;
+  const shouldMarkAgeVerified = options?.ageVerified18Plus === true && validBirthYear !== undefined;
+
   if (!existingPrivate) {
     needsFreshRead = true;
     batch.set(privateRef, {
@@ -326,6 +339,13 @@ export async function ensureUserProfile(user: User): Promise<{
       blockedUids: [],
       acceptedPolicyVersion: CURRENT_POLICY_VERSION,
       acceptedPolicyAt: serverTimestamp(),
+      ...(shouldMarkAgeVerified
+        ? {
+            ageVerified18Plus: true,
+            birthYear: validBirthYear,
+            ageVerifiedAt: serverTimestamp(),
+          }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   } else {
@@ -342,6 +362,13 @@ export async function ensureUserProfile(user: User): Promise<{
     if (existingPrivate.language !== normalizedLang) {
       privUpdates.language = normalizedLang;
     }
+    if (shouldMarkAgeVerified && existingPrivate.ageVerified18Plus !== true) {
+      privUpdates.ageVerified18Plus = true;
+      privUpdates.birthYear = validBirthYear;
+      if (!existingPrivate.ageVerifiedAt) {
+        privUpdates.ageVerifiedAt = serverTimestamp();
+      }
+    }
     if (Object.keys(privUpdates).length > 0) {
       privUpdates.updatedAt = serverTimestamp();
       batch.update(privateRef, privUpdates);
@@ -350,6 +377,9 @@ export async function ensureUserProfile(user: User): Promise<{
         ...(privUpdates.email ? { email: String(privUpdates.email) } : {}),
         ...(privUpdates.phoneNumber !== undefined ? { phoneNumber: String(privUpdates.phoneNumber) } : {}),
         ...(privUpdates.language ? { language: privUpdates.language as AppLanguage } : {}),
+        ...(privUpdates.ageVerified18Plus === true
+          ? { ageVerified18Plus: true, birthYear: validBirthYear }
+          : {}),
       };
     }
   }
@@ -391,6 +421,15 @@ export async function ensureUserProfile(user: User): Promise<{
               .filter((id): id is string => typeof id === 'string' && LIMITS.ID_PATTERN.test(id) && id.length <= LIMITS.ID_MAX)
               .slice(0, LIMITS.BLOCKED_USERS_MAX)
           : [];
+        const preserveAgeVerified =
+          shouldMarkAgeVerified || existingPrivate?.ageVerified18Plus === true;
+        const preserveBirthYear =
+          validBirthYear ??
+          (typeof existingPrivate?.birthYear === 'number' &&
+          existingPrivate.birthYear >= 1900 &&
+          existingPrivate.birthYear <= 2030
+            ? existingPrivate.birthYear
+            : undefined);
         await setDoc(privateRef, {
           uid: user.uid,
           email: email || sanitizeStr(existingPrivate?.email || '', LIMITS.EMAIL_MAX),
@@ -399,6 +438,13 @@ export async function ensureUserProfile(user: User): Promise<{
           readReceiptsEnabled: existingPrivate?.readReceiptsEnabled !== false,
           ...(safeBlocked.length > 0 ? { blockedUids: safeBlocked } : {}),
           ...(safePinned.length > 0 ? { pinnedChatIds: safePinned } : {}),
+          ...(preserveAgeVerified
+            ? {
+                ageVerified18Plus: true,
+                ...(preserveBirthYear !== undefined ? { birthYear: preserveBirthYear } : {}),
+                ageVerifiedAt: serverTimestamp(),
+              }
+            : {}),
           updatedAt: serverTimestamp(),
         });
       } catch (repairErr) {
@@ -479,6 +525,28 @@ export async function ensureUserProfile(user: User): Promise<{
     publicProfile: resolvedPublic,
     privateInfo: resolvedPrivate,
   };
+}
+
+export async function saveAgeVerification(params: {
+  uid: string;
+  birthYear: number;
+}): Promise<void> {
+  if (!params.uid || !LIMITS.ID_PATTERN.test(params.uid)) return;
+  const year = Math.trunc(params.birthYear);
+  if (year < 1900 || year > 2030) {
+    throw new Error('Invalid birth year.');
+  }
+  const privateRef = doc(db, 'users', params.uid, 'private', 'info');
+  try {
+    await updateDoc(privateRef, {
+      ageVerified18Plus: true,
+      birthYear: year,
+      ageVerifiedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${params.uid}/private/info`);
+  }
 }
 
 export async function removeUserSearchBuckets(uid: string): Promise<void> {
@@ -2221,6 +2289,10 @@ export async function markChatMessagesSeen(
 
 function formatMessagePreviewForChat(msg?: ChatMessage | null): string {
   if (!msg) return 'Message deleted';
+  const callLog = parseCallLogText(msg.text);
+  if (callLog) {
+    return sanitizeStr(formatCallLogSummaryText(callLog, 'en'), LIMITS.LAST_MESSAGE_MAX);
+  }
   if (msg.text?.trim()) return sanitizeStr(msg.text, LIMITS.LAST_MESSAGE_MAX);
   if (msg.attachmentType === 'image') {
     return sanitizeStr(`Photo: ${msg.attachmentName || 'image'}`, LIMITS.LAST_MESSAGE_MAX);

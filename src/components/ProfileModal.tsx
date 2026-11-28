@@ -8,8 +8,10 @@ import {
   Camera,
   Check,
   CheckCheck,
+  Clock,
   Copy,
   CornerDownLeft,
+  Crop,
   Download,
   ExternalLink,
   Eye,
@@ -22,8 +24,15 @@ import {
   Lock,
   LogOut,
   Mail,
+  Maximize2,
+  MessageSquare,
   Mic,
   Moon,
+  Palette,
+  Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   Scale,
   Search,
   Settings,
@@ -36,10 +45,17 @@ import {
   Upload,
   User,
   UserPlus,
+  Video,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import {
+  ACCENT_PRESETS,
+  AccentPresetId,
+  AccentThemeConfig,
+  DEFAULT_ACCENT_THEME,
+} from '../lib/accentTheme';
 import {
   AppLockConfig,
   AutoLockDelayMinutes,
@@ -49,18 +65,27 @@ import {
   updateAppLockDelay,
 } from '../lib/appLock';
 import { prepareProfileAvatar } from '../lib/attachments';
+import {
+  extractSessionTiming,
+  formatCallDateLabel,
+  formatCallDurationClock,
+  formatCallTimeRange,
+} from '../lib/callLog';
 import { formatFriendlyError, updateUserSettings } from '../lib/chatService';
 import { t } from '../lib/i18n';
 import { getPublicAppOrigin } from '../lib/shareLink';
 import {
   AppLanguage,
   AppTheme,
+  CallMode,
+  CallSession,
   CURRENT_POLICY_VERSION,
   OnlineVisibility,
   UserPrivateInfo,
   UserPublicProfile,
   WORLD_LANGUAGES,
 } from '../types/chat';
+import { AvatarCropModal } from './AvatarCropModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { PolicyTab } from './LegalPolicyModal';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -71,13 +96,17 @@ interface Props {
   initialTab?: 'profile' | 'settings' | 'account';
   lang: AppLanguage;
   themeMode: AppTheme;
+  accentTheme?: AccentThemeConfig;
   soundOn: boolean;
   notifPermission: NotificationPermission | 'unsupported';
   enterToSend: boolean;
   publicProfile: UserPublicProfile;
   privateInfo: UserPrivateInfo;
   peerProfiles: Record<string, UserPublicProfile>;
+  callHistory?: CallSession[];
   onClose: () => void;
+  onOpenChatFromCall?: (chatId: string) => void;
+  onStartCallFromHistory?: (chatId: string, mode: CallMode) => void;
   onUpdated: (updates: {
     displayName: string;
     bio: string;
@@ -90,6 +119,7 @@ interface Props {
     readReceiptsEnabled: boolean;
   }) => void;
   onChangeTheme: (mode: AppTheme) => void;
+  onChangeAccentTheme?: (next: AccentThemeConfig) => void;
   onChangeLanguage?: (lang: AppLanguage) => void;
   onToggleSound: () => void;
   onRequestBgNotifications: () => void;
@@ -97,6 +127,7 @@ interface Props {
   onUnblockUser: (targetUid: string) => Promise<void>;
   onOpenLegalModal: (tab: PolicyTab) => void;
   onOpenInviteModal?: () => void;
+  onPreviewPhoto?: (url: string, name: string) => void;
   onExportData: () => void;
   onLockAppNow: () => void;
   onAppLockChanged: () => void;
@@ -126,6 +157,17 @@ interface AnimatedSwitchProps {
   label: string;
 }
 
+const PRESET_SWATCH_CLASSES: Record<AccentPresetId, string> = {
+  'classic-blue': 'bg-[#2563eb]',
+  'afterglow-lime': 'bg-[#d2f885]',
+  emerald: 'bg-[#10b981]',
+  violet: 'bg-[#7c3aed]',
+  rose: 'bg-[#e11d48]',
+  amber: 'bg-[#f59e0b]',
+  cyan: 'bg-[#06b6d4]',
+  indigo: 'bg-[#6366f1]',
+};
+
 const AnimatedSwitch: React.FC<AnimatedSwitchProps> = ({ checked, onToggle, label }) => (
   <button
     type="button"
@@ -134,14 +176,14 @@ const AnimatedSwitch: React.FC<AnimatedSwitchProps> = ({ checked, onToggle, labe
     aria-label={label}
     onClick={onToggle}
     className={`relative w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-      checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+      checked ? 'bg-[var(--looply-accent)]' : 'bg-slate-300 dark:bg-[#2b2c33]'
     }`}
   >
     <motion.span
       layout
       transition={{ type: 'spring', stiffness: 500, damping: 32 }}
-      className={`block w-5 h-5 rounded-full bg-white shadow-sm ${
-        checked ? 'ml-auto' : 'mr-auto'
+      className={`block w-5 h-5 rounded-full shadow-sm ${
+        checked ? 'ml-auto bg-[var(--looply-accent-fg)]' : 'mr-auto bg-white dark:bg-[#a6a4ad]'
       }`}
     />
   </button>
@@ -152,15 +194,20 @@ export const ProfileModal: React.FC<Props> = ({
   initialTab = 'profile',
   lang,
   themeMode,
+  accentTheme = DEFAULT_ACCENT_THEME,
   soundOn,
   notifPermission,
   enterToSend,
   publicProfile,
   privateInfo,
   peerProfiles,
+  callHistory = [],
   onClose,
+  onOpenChatFromCall,
+  onStartCallFromHistory,
   onUpdated,
   onChangeTheme,
+  onChangeAccentTheme,
   onChangeLanguage,
   onToggleSound,
   onRequestBgNotifications,
@@ -168,6 +215,7 @@ export const ProfileModal: React.FC<Props> = ({
   onUnblockUser,
   onOpenLegalModal,
   onOpenInviteModal,
+  onPreviewPhoto,
   onExportData,
   onLockAppNow,
   onAppLockChanged,
@@ -184,6 +232,7 @@ export const ProfileModal: React.FC<Props> = ({
   const [photoUrl, setPhotoUrl] = useState(publicProfile.photoUrl || '');
   const [photoBusy, setPhotoBusy] = useState(false);
   const [avatarCameraOpen, setAvatarCameraOpen] = useState(false);
+  const [pendingCropBlob, setPendingCropBlob] = useState<Blob | null>(null);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
   const [selectedLang, setSelectedLang] = useState<AppLanguage>(lang);
@@ -229,6 +278,7 @@ export const ProfileModal: React.FC<Props> = ({
     () => getAppLockConfig(publicProfile.uid)?.autoLockMinutes ?? 1
   );
   const [unblockingUid, setUnblockingUid] = useState<string | null>(null);
+  const [callHistoryFilter, setCallHistoryFilter] = useState<'all' | 'connected' | 'missed'>('all');
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
@@ -298,6 +348,7 @@ export const ProfileModal: React.FC<Props> = ({
       setPinError('');
       setError('');
       setCacheNotice('');
+      setPendingCropBlob(null);
       setWorldLangOpen(false);
       setLangSearch('');
       void refreshDevicePermissionsAndStorage();
@@ -382,6 +433,23 @@ export const ProfileModal: React.FC<Props> = ({
       setError(formatFriendlyError(err));
     } finally {
       setPhotoBusy(false);
+    }
+  };
+
+  const handleOpenCropCurrentPhoto = async () => {
+    if (!photoUrl || photoBusy) return;
+    setError('');
+    try {
+      const resp = await fetch(photoUrl);
+      if (!resp.ok) throw new Error('Unable to load image for cropping.');
+      const blob = await resp.blob();
+      setPendingCropBlob(blob);
+    } catch {
+      setError(
+        lang === 'bn'
+          ? 'এই ছবিটি সরাসরি ক্রপ করা যায়নি — অনুগ্রহ করে গ্যালারি বা ক্যামেরা থেকে নতুন করে বাছুন।'
+          : 'Could not open this remote image for cropping — please upload a photo from your device or camera.'
+      );
     }
   };
 
@@ -570,23 +638,23 @@ export const ProfileModal: React.FC<Props> = ({
         exit={{ opacity: 0, scale: 0.97, y: 14 }}
         transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl max-h-[90dvh] sm:max-h-[85dvh] flex flex-col mobile-sheet-safe"
+        className="w-full max-w-md bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl max-h-[90dvh] sm:max-h-[85dvh] flex flex-col mobile-sheet-safe"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
-          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#3a3a42]" />
         </div>
         {/* Header with Top-Left Back Button */}
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-[#24252c] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onClose}
               aria-label={t(lang, 'backBtn')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 border border-transparent hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#23242b] border border-transparent dark:border-white/5 hover:bg-slate-200 dark:hover:bg-[#2d2e36] text-slate-700 dark:text-[#f4f2f0] shrink-0 transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
               {t(lang, 'profileSettings')}
             </h2>
           </div>
@@ -594,7 +662,7 @@ export const ProfileModal: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#23242b] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -602,7 +670,7 @@ export const ProfileModal: React.FC<Props> = ({
 
         {/* Animated 3-Tab Switcher */}
         <div className="px-4 sm:px-6 pt-3 sm:pt-4 shrink-0">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0e0f13] border border-slate-200 dark:border-[#24252c]">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -613,15 +681,15 @@ export const ProfileModal: React.FC<Props> = ({
                   onClick={() => setActiveTab(tab.id)}
                   className={`relative min-h-[38px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap z-10 ${
                     active
-                      ? 'text-slate-900 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      ? 'text-[#365314] dark:text-[#d2f885]'
+                      : 'text-slate-600 dark:text-[#96949c] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
                   }`}
                 >
                   {active && (
                     <motion.span
                       layoutId="profileModalTabIndicator"
                       transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                      className="absolute inset-0 rounded-lg bg-white dark:bg-slate-800 shadow-sm -z-10"
+                      className="absolute inset-0 rounded-lg bg-white dark:bg-[#30332a] shadow-sm -z-10"
                     />
                   )}
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -645,16 +713,42 @@ export const ProfileModal: React.FC<Props> = ({
                   className="space-y-4"
                 >
                   {/* Editable Profile Avatar & Bio Card */}
-                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3.5">
+                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3.5">
                     <div className="flex items-center gap-3.5">
                       <div className="relative shrink-0">
-                        <UserAvatar
-                          name={displayName.trim() || publicProfile.displayName}
-                          photoUrl={photoUrl}
-                          size="xl"
-                          isOnline={showOnlineStatusBool}
-                          ringColorClass="ring-white dark:ring-slate-950"
-                        />
+                        {photoUrl && onPreviewPhoto ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onPreviewPhoto(
+                                photoUrl,
+                                displayName.trim() || publicProfile.displayName
+                              )
+                            }
+                            title={t(lang, 'tapToEnlargePhoto')}
+                            aria-label={t(lang, 'tapToEnlargePhoto')}
+                            className="group relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)] transition-transform hover:scale-[1.03] active:scale-95 cursor-zoom-in"
+                          >
+                            <UserAvatar
+                              name={displayName.trim() || publicProfile.displayName}
+                              photoUrl={photoUrl}
+                              size="xl"
+                              isOnline={showOnlineStatusBool}
+                              ringColorClass="ring-white dark:ring-[#1b1c22]"
+                            />
+                            <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#23242b] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#f4f2f0] shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
+                              <Maximize2 className="w-3 h-3" />
+                            </span>
+                          </button>
+                        ) : (
+                          <UserAvatar
+                            name={displayName.trim() || publicProfile.displayName}
+                            photoUrl={photoUrl}
+                            size="xl"
+                            isOnline={showOnlineStatusBool}
+                            ringColorClass="ring-white dark:ring-[#1b1c22]"
+                          />
+                        )}
                         {photoBusy && (
                           <div className="absolute inset-0 rounded-full bg-black/50 flex items-center justify-center text-white">
                             <Loader2 className="w-5 h-5 animate-spin" />
@@ -662,13 +756,13 @@ export const ProfileModal: React.FC<Props> = ({
                         )}
                       </div>
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                        <div className="text-sm font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
                           {displayName.trim() || publicProfile.displayName}
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        <div className="text-xs text-slate-500 dark:text-[#a6a4ad] truncate">
                           {showGmail ? privateInfo.email : t(lang, 'gmailHiddenLabel')}
                         </div>
-                        <div className="text-xs text-blue-600 dark:text-blue-400 truncate font-medium">
+                        <div className="text-xs text-[var(--looply-accent-text)] truncate font-medium">
                           {bio.trim() || 'Available on LoopLy'}
                         </div>
                       </div>
@@ -682,7 +776,10 @@ export const ProfileModal: React.FC<Props> = ({
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
-                        if (file) void handleAvatarFileOrCamera(file);
+                        if (file) {
+                          setError('');
+                          setPendingCropBlob(file);
+                        }
                       }}
                     />
 
@@ -691,7 +788,7 @@ export const ProfileModal: React.FC<Props> = ({
                         type="button"
                         disabled={photoBusy}
                         onClick={() => avatarFileInputRef.current?.click()}
-                        className="min-h-[36px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         <span>{t(lang, 'uploadPhotoFileBtn')}</span>
@@ -700,28 +797,39 @@ export const ProfileModal: React.FC<Props> = ({
                         type="button"
                         disabled={photoBusy}
                         onClick={() => setAvatarCameraOpen(true)}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#23242b] border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#2d2e36] text-slate-800 dark:text-[#f4f2f0] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
-                        <Camera className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <Camera className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                         <span>{t(lang, 'takePhotoNow')}</span>
                       </button>
                       {photoUrl && (
-                        <button
-                          type="button"
-                          disabled={photoBusy}
-                          onClick={() => void handleRemovePhoto()}
-                          className="min-h-[36px] px-2.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>{t(lang, 'resetPhotoBtn')}</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={photoBusy}
+                            onClick={() => void handleOpenCropCurrentPhoto()}
+                            className="min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-[#23242b] border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#2d2e36] text-slate-800 dark:text-[#f4f2f0] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Crop className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
+                            <span>{t(lang, 'cropExistingPhotoBtn')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={photoBusy}
+                            onClick={() => void handleRemovePhoto()}
+                            className="min-h-[36px] px-2.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{t(lang, 'resetPhotoBtn')}</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
 
                   {/* Display Name */}
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-[#a6a4ad]">
                       {t(lang, 'displayNameLabel')}
                     </label>
                     <input
@@ -730,17 +838,17 @@ export const ProfileModal: React.FC<Props> = ({
                       maxLength={80}
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2b2c33] text-sm text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#4d7c0f] dark:focus:ring-[#d2f885]/50"
                     />
                   </div>
 
                   {/* Bio / About with Quick Presets */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
-                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-[#a6a4ad]">
                         {t(lang, 'bioLabel')}
                       </label>
-                      <span className="text-[11px] text-slate-400 font-mono-tabular">
+                      <span className="text-[11px] text-slate-400 dark:text-[#777780] font-mono-tabular">
                         {bio.length}/160
                       </span>
                     </div>
@@ -750,13 +858,13 @@ export const ProfileModal: React.FC<Props> = ({
                       value={bio}
                       onChange={(e) => setBio(e.target.value)}
                       placeholder={t(lang, 'bioPlaceholder')}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2b2c33] text-sm text-slate-900 dark:text-[#f4f2f0] resize-none focus:outline-none focus:ring-2 focus:ring-[#4d7c0f] dark:focus:ring-[#d2f885]/50"
                     />
                     <div className="space-y-1">
-                      <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <span className="block text-[11px] font-medium text-slate-500 dark:text-[#a6a4ad]">
                         {t(lang, 'bioPresetsLabel')}:
                       </span>
-                      <div className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap gap-1.5">
+                      <div className="p-1.5 rounded-xl bg-slate-100 dark:bg-[#0e0f13] border border-slate-200 dark:border-[#24252c] flex flex-wrap gap-1.5">
                         {bioPresets.map((preset) => {
                           const isActive = bio === preset;
                           return (
@@ -770,15 +878,15 @@ export const ProfileModal: React.FC<Props> = ({
                               aria-pressed={isActive}
                               className={`relative z-10 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
                                 isActive
-                                  ? 'text-white'
-                                  : 'bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600'
+                                  ? 'text-white dark:text-[#1d2814]'
+                                  : 'bg-white/80 dark:bg-[#1b1c22] text-slate-700 dark:text-[#a6a4ad] border border-slate-200/80 dark:border-[#2b2c33] hover:border-[#4d7c0f] dark:hover:border-[#d2f885]/40'
                               }`}
                             >
                               {isActive && (
                                 <motion.span
                                   layoutId="profileBioPresetToggle"
                                   transition={{ type: 'spring', stiffness: 460, damping: 30, mass: 0.75 }}
-                                  className="absolute inset-0 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 shadow-sm shadow-blue-600/25 -z-10"
+                                  className="absolute inset-0 rounded-lg bg-[#3f6212] dark:bg-[#d2f885] shadow-sm -z-10"
                                 />
                               )}
                               <motion.span
@@ -798,14 +906,14 @@ export const ProfileModal: React.FC<Props> = ({
                   </div>
 
                   {/* Invite Friends Card */}
-                  <div className="p-3.5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 space-y-2.5">
+                  <div className="p-3.5 rounded-2xl bg-lime-50/70 dark:bg-[#23261d]/75 border border-lime-200 dark:border-[#3c422c] space-y-2.5">
                     <div className="flex items-start gap-2.5">
-                      <UserPlus className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
+                      <UserPlus className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] mt-0.5 shrink-0" />
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                        <div className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0]">
                           {t(lang, 'inviteFriendsSection')}
                         </div>
-                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        <p className="text-[11px] text-slate-600 dark:text-[#a6a4ad]">
                           {t(lang, 'inviteFriendsHint')}
                         </p>
                       </div>
@@ -814,21 +922,21 @@ export const ProfileModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => void handleCopyInviteLink()}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5"
+                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2f3038] text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] inline-flex items-center gap-1.5"
                       >
                         {copiedInviteLink ? (
                           <Check className="w-3.5 h-3.5 text-emerald-500" />
                         ) : (
-                          <Copy className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          <Copy className="w-3.5 h-3.5 text-[#4d7c0f] dark:text-[#d2f885]" />
                         )}
                         <span>{copiedInviteLink ? t(lang, 'copied') : t(lang, 'copyAppLinkBtn')}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleShareInviteLink()}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5"
+                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2f3038] text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] inline-flex items-center gap-1.5"
                       >
-                        <Share2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <Share2 className="w-3.5 h-3.5 text-[#4d7c0f] dark:text-[#d2f885]" />
                         <span>{t(lang, 'shareAppLink')}</span>
                       </button>
                       {onOpenInviteModal && (
@@ -838,7 +946,7 @@ export const ProfileModal: React.FC<Props> = ({
                             onClose();
                             onOpenInviteModal();
                           }}
-                          className="min-h-[36px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                          className="min-h-[36px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold inline-flex items-center gap-1.5"
                         >
                           <UserPlus className="w-3.5 h-3.5" />
                           <span>{t(lang, 'openInviteModalBtn')}</span>
@@ -860,6 +968,259 @@ export const ProfileModal: React.FC<Props> = ({
                 >
                   <PWAInstallButton lang={lang} variant="card" />
 
+                  {/* Call History (Who, When, Start–End Time & Duration) */}
+                  {(() => {
+                    const completedCalls = callHistory.filter(
+                      (c) => c.status === 'ended' || c.status === 'missed' || c.status === 'declined'
+                    );
+                    const totalTalkSec = completedCalls.reduce((sum, c) => {
+                      const info = extractSessionTiming(c);
+                      return sum + (c.status === 'ended' ? info.durationSec : 0);
+                    }, 0);
+                    const filteredCalls = completedCalls.filter((c) => {
+                      if (callHistoryFilter === 'connected') {
+                        return c.status === 'ended' && extractSessionTiming(c).connected;
+                      }
+                      if (callHistoryFilter === 'missed') {
+                        return (
+                          c.status === 'missed' ||
+                          c.status === 'declined' ||
+                          (c.status === 'ended' && !extractSessionTiming(c).connected)
+                        );
+                      }
+                      return true;
+                    });
+
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            {t(lang, 'callHistoryTitle')}
+                          </div>
+                          {completedCalls.length > 0 && (
+                            <div className="flex items-center gap-1.5 text-[11px] font-mono-tabular">
+                              <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
+                                {t(lang, 'callTotalCount')}: {completedCalls.length}
+                              </span>
+                              {totalTalkSec > 0 && (
+                                <span className="px-2 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold">
+                                  {t(lang, 'callTotalTalkTime')}: {formatCallDurationClock(totalTalkSec)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
+                          <p className="text-xs text-slate-500 dark:text-[#a6a4ad]">
+                            {t(lang, 'callHistorySubtitle')}
+                          </p>
+
+                          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0e0f13] border border-slate-200 dark:border-[#24252c]">
+                            {(
+                              [
+                                { id: 'all' as const, label: t(lang, 'callFilterAll') },
+                                { id: 'connected' as const, label: t(lang, 'callFilterConnected') },
+                                { id: 'missed' as const, label: t(lang, 'callFilterMissed') },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setCallHistoryFilter(opt.id)}
+                                className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  callHistoryFilter === opt.id
+                                    ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] shadow-sm'
+                                    : 'text-slate-600 dark:text-[#96949c] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          {filteredCalls.length === 0 ? (
+                            <div className="py-5 px-3 rounded-xl bg-white dark:bg-[#15161b] border border-dashed border-slate-200 dark:border-[#2b2c33] text-center space-y-1.5">
+                              <Phone className="w-5 h-5 text-slate-400 dark:text-[#777780] mx-auto" />
+                              <p className="text-xs text-slate-500 dark:text-[#a6a4ad] leading-relaxed">
+                                {t(lang, 'callHistoryEmpty')}
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="max-h-72 overflow-y-auto space-y-2 pr-0.5">
+                              {filteredCalls.map((callItem) => {
+                                const isOutgoing = callItem.callerUid === publicProfile.uid;
+                                const rawOtherUid =
+                                  callItem.callerUid !== publicProfile.uid
+                                    ? callItem.callerUid
+                                    : callItem.calleeUid !== publicProfile.uid
+                                    ? callItem.calleeUid
+                                    : callItem.participantIds?.find((id) => id !== publicProfile.uid) || '';
+                                const peerUid = rawOtherUid;
+                                const livePeer = peerUid ? peerProfiles[peerUid] : undefined;
+                                const fallbackPeerName = isOutgoing
+                                  ? callItem.calleeName
+                                  : callItem.callerName;
+                                const peerName =
+                                  livePeer?.displayName ||
+                                  (fallbackPeerName &&
+                                  fallbackPeerName !== publicProfile.displayName
+                                    ? fallbackPeerName
+                                    : '') ||
+                                  'Contact';
+                                const fallbackPeerPhoto = isOutgoing
+                                  ? callItem.calleePhoto
+                                  : callItem.callerPhoto;
+                                const peerPhoto =
+                                  livePeer?.photoUrl ??
+                                  (peerUid && peerUid !== publicProfile.uid
+                                    ? fallbackPeerPhoto
+                                    : '') ??
+                                  '';
+                                const peerGmailHint = livePeer
+                                  ? livePeer.showGmail === false
+                                    ? t(lang, 'gmailHiddenLabel')
+                                    : livePeer.maskedEmail || ''
+                                  : '';
+
+                                const timing = extractSessionTiming(callItem);
+                                const isMissedOrDeclined =
+                                  callItem.status === 'missed' ||
+                                  callItem.status === 'declined' ||
+                                  !timing.connected;
+
+                                const dateLabel = formatCallDateLabel(timing.startMs, lang);
+                                const timeRange = formatCallTimeRange(timing.startMs, timing.endMs, lang);
+                                const durClock =
+                                  !isMissedOrDeclined && timing.durationSec > 0
+                                    ? formatCallDurationClock(timing.durationSec)
+                                    : callItem.status === 'ended' && timing.connected
+                                    ? '00:00'
+                                    : t(lang, 'callNotAnswered');
+
+                                const outcomeLabel =
+                                  callItem.status === 'missed'
+                                    ? t(lang, 'callMissed')
+                                    : callItem.status === 'declined'
+                                    ? t(lang, 'callDeclined')
+                                    : t(lang, callItem.mode === 'video' ? 'videoCall' : 'voiceCall');
+
+                                const StatusIcon = isMissedOrDeclined
+                                  ? PhoneMissed
+                                  : isOutgoing
+                                  ? PhoneOutgoing
+                                  : PhoneIncoming;
+
+                                return (
+                                  <div
+                                    key={callItem.id}
+                                    className="p-2.5 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-2.5"
+                                  >
+                                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                      <UserAvatar
+                                        name={peerName}
+                                        photoUrl={peerPhoto}
+                                        size="sm"
+                                        ringColorClass="ring-white dark:ring-[#15161b]"
+                                      />
+                                      <div className="min-w-0 flex-1 space-y-1">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0] truncate max-w-[150px]">
+                                            {peerName}
+                                          </span>
+                                          <span
+                                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
+                                              isMissedOrDeclined
+                                                ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+                                                : 'bg-emerald-500/12 text-emerald-700 dark:text-[#d2f885]'
+                                            }`}
+                                          >
+                                            <StatusIcon className="w-2.5 h-2.5 shrink-0" />
+                                            <span>
+                                              {isOutgoing
+                                                ? t(lang, 'callOutgoingLabel')
+                                                : t(lang, 'callIncomingLabel')}
+                                            </span>
+                                          </span>
+                                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 dark:text-[#a6a4ad]">
+                                            {callItem.mode === 'video' ? (
+                                              <Video className="w-3 h-3 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+                                            ) : (
+                                              <Phone className="w-3 h-3 text-emerald-500 shrink-0" />
+                                            )}
+                                            <span>{outcomeLabel}</span>
+                                          </span>
+                                        </div>
+
+                                        {peerGmailHint && (
+                                          <div className="text-[10px] text-slate-500 dark:text-[#8b8992] truncate font-mono-tabular">
+                                            {peerGmailHint}
+                                          </div>
+                                        )}
+
+                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular text-slate-600 dark:text-[#c7c5cc]">
+                                          {dateLabel && (
+                                            <span className="font-sans font-medium text-slate-500 dark:text-[#a6a4ad]">
+                                              {dateLabel}
+                                            </span>
+                                          )}
+                                          <span className="inline-flex items-center gap-1">
+                                            <Clock className="w-3 h-3 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+                                            <span>{timeRange}</span>
+                                          </span>
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                                              isMissedOrDeclined
+                                                ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400'
+                                                : 'bg-emerald-50 dark:bg-[#2a2f22] text-emerald-700 dark:text-[#d2f885]'
+                                            }`}
+                                          >
+                                            {durClock}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {onOpenChatFromCall && callItem.chatId && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenChatFromCall(callItem.chatId)}
+                                          title={t(lang, 'callOpenChatBtn')}
+                                          aria-label={t(lang, 'callOpenChatBtn')}
+                                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#23242b] text-slate-600 dark:text-[#d6d4dc] flex items-center justify-center transition-colors"
+                                        >
+                                          <MessageSquare className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                      {onStartCallFromHistory && callItem.chatId && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onStartCallFromHistory(callItem.chatId, callItem.mode)
+                                          }
+                                          title={t(lang, 'callCallbackVoice')}
+                                          aria-label={t(lang, 'callCallbackVoice')}
+                                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] flex items-center justify-center transition-colors"
+                                        >
+                                          {callItem.mode === 'video' ? (
+                                            <Video className="w-3.5 h-3.5" />
+                                          ) : (
+                                            <Phone className="w-3.5 h-3.5" />
+                                          )}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Appearance & Worldwide Language */}
                   <div className="space-y-2.5">
                     <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -870,7 +1231,7 @@ export const ProfileModal: React.FC<Props> = ({
                         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                           {t(lang, 'themeLabel')}
                         </label>
-                        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
+                        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-[#0e0f13] rounded-xl border border-slate-200 dark:border-[#24252c]">
                           {(
                             [
                               { id: 'light' as const, label: t(lang, 'lightMode'), Icon: Sun },
@@ -886,21 +1247,15 @@ export const ProfileModal: React.FC<Props> = ({
                                 onClick={() => onChangeTheme(opt.id)}
                                 className={`relative z-10 min-h-[38px] py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                                   active
-                                    ? opt.id === 'dark'
-                                      ? 'text-white'
-                                      : 'text-slate-900 dark:text-white'
-                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                                    ? 'text-[var(--looply-accent-text)]'
+                                    : 'text-slate-600 dark:text-[#96949c] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
                                 }`}
                               >
                                 {active && (
                                   <motion.span
                                     layoutId="profileThemeIndicator"
                                     transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-                                    className={`absolute inset-0 rounded-lg -z-10 shadow-sm ${
-                                      opt.id === 'dark'
-                                        ? 'bg-slate-800'
-                                        : 'bg-white dark:bg-slate-800'
-                                    }`}
+                                    className="absolute inset-0 rounded-lg -z-10 shadow-sm bg-white dark:bg-[#23242b]"
                                   />
                                 )}
                                 <Icon className={`w-3.5 h-3.5 shrink-0 ${opt.id === 'light' && active ? 'text-amber-500' : ''}`} />
@@ -911,23 +1266,127 @@ export const ProfileModal: React.FC<Props> = ({
                         </div>
                       </div>
 
+                      {/* Customizable Chat & Message Bubble Color */}
+                      {onChangeAccentTheme && (
+                        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <Palette className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0]">
+                                  {t(lang, 'chatColorLabel')}
+                                </div>
+                                <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad] leading-snug mt-0.5">
+                                  {t(lang, 'chatColorHint')}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Live Mini Message Bubble Preview */}
+                          <div className="p-2.5 rounded-xl bg-slate-100/90 dark:bg-[#0c0d10] border border-slate-200/80 dark:border-[#24252c] flex flex-col gap-1.5">
+                            <div className="self-start max-w-[78%] px-3 py-1.5 rounded-2xl rounded-bl-sm bg-white dark:bg-[#292a31] text-[11px] text-slate-800 dark:text-[#e6e5e7] border border-slate-200/70 dark:border-white/8">
+                              LoopLy 👋
+                            </div>
+                            <div className="self-end max-w-[82%] px-3 py-1.5 rounded-2xl rounded-br-sm bg-[var(--looply-bubble-bg)] text-[var(--looply-bubble-fg)] text-[11px] font-medium shadow-xs">
+                              {t(lang, 'colorPreviewSample')}
+                            </div>
+                          </div>
+
+                          {/* Preset Swatches */}
+                          <div className="grid grid-cols-4 gap-2">
+                            {ACCENT_PRESETS.map((preset) => {
+                              const isSelected = accentTheme.presetId === preset.id;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() =>
+                                    onChangeAccentTheme({
+                                      presetId: preset.id,
+                                      customHex: preset.swatchHex,
+                                    })
+                                  }
+                                  className={`p-2 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all ${
+                                    isSelected
+                                      ? 'bg-white dark:bg-[#23242b] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
+                                      : 'bg-white/70 dark:bg-[#15161b] border-slate-200 dark:border-[#2b2c33] hover:border-slate-300 dark:hover:border-[#3b3d47]'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-6 h-6 rounded-full flex items-center justify-center shadow-xs border border-black/10 dark:border-white/15 ${PRESET_SWATCH_CLASSES[preset.id]}`}
+                                  >
+                                    {isSelected && (
+                                      <Check
+                                        className={`w-3.5 h-3.5 ${
+                                          preset.id === 'afterglow-lime' ? 'text-[#1d2814]' : 'text-white'
+                                        }`}
+                                      />
+                                    )}
+                                  </span>
+                                  <span className="text-[10px] font-semibold text-slate-700 dark:text-[#d6d4dc] truncate w-full">
+                                    {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* Custom Color Wheel Picker & Quick Reset to Original Blue */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80 dark:border-[#2b2c33]">
+                            <label className="inline-flex items-center gap-2 cursor-pointer px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33] hover:border-[var(--looply-accent)] transition-colors">
+                              <input
+                                type="color"
+                                value={accentTheme.customHex || '#2563eb'}
+                                onChange={(e) =>
+                                  onChangeAccentTheme({
+                                    presetId: 'custom',
+                                    customHex: e.target.value,
+                                  })
+                                }
+                                aria-label={t(lang, 'customColorLabel')}
+                                className="w-6 h-6 rounded-md cursor-pointer border-0 bg-transparent p-0"
+                              />
+                              <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
+                                {t(lang, 'customColorLabel')}
+                              </span>
+                              <span className="text-[10px] font-mono-tabular text-slate-400 dark:text-[#777780] uppercase">
+                                {accentTheme.presetId === 'custom'
+                                  ? accentTheme.customHex
+                                  : '#HEX'}
+                              </span>
+                            </label>
+
+                            {accentTheme.presetId !== 'classic-blue' && (
+                              <button
+                                type="button"
+                                onClick={() => onChangeAccentTheme(DEFAULT_ACCENT_THEME)}
+                                className="min-h-[34px] px-3 rounded-xl bg-[#2563eb]/12 hover:bg-[#2563eb]/20 text-[#2563eb] dark:text-[#60a5fa] text-[11px] font-semibold transition-colors"
+                              >
+                                {t(lang, 'resetClassicBlueBtn')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                          <label className="block text-xs font-medium text-slate-600 dark:text-[#a6a4ad]">
                             {t(lang, 'languageLabel')}
                           </label>
-                          <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                          <span className="text-[11px] font-semibold text-[#4d7c0f] dark:text-[#d2f885]">
                             {activeLangMeta.nativeName} ({activeLangMeta.englishName})
                           </span>
                         </div>
-                        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
+                        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-[#0e0f13] rounded-xl border border-slate-200 dark:border-[#24252c]">
                           <button
                             type="button"
                             onClick={() => handleSelectLanguage('en')}
                             className={`py-1.5 rounded-lg text-xs font-medium transition-colors ${
                               selectedLang === 'en'
-                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                                : 'text-slate-600 dark:text-slate-400'
+                                ? 'bg-white dark:bg-[#30332a] text-slate-900 dark:text-[#d2f885] shadow-sm'
+                                : 'text-slate-600 dark:text-[#96949c]'
                             }`}
                           >
                             English
@@ -937,8 +1396,8 @@ export const ProfileModal: React.FC<Props> = ({
                             onClick={() => handleSelectLanguage('bn')}
                             className={`py-1.5 rounded-lg text-xs font-medium transition-colors ${
                               selectedLang === 'bn'
-                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                                : 'text-slate-600 dark:text-slate-400'
+                                ? 'bg-white dark:bg-[#30332a] text-slate-900 dark:text-[#d2f885] shadow-sm'
+                                : 'text-slate-600 dark:text-[#96949c]'
                             }`}
                           >
                             বাংলা
@@ -948,8 +1407,8 @@ export const ProfileModal: React.FC<Props> = ({
                             onClick={() => setWorldLangOpen((v) => !v)}
                             className={`py-1.5 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition-colors ${
                               worldLangOpen || (selectedLang !== 'en' && selectedLang !== 'bn')
-                                ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                                : 'text-slate-600 dark:text-slate-400'
+                                ? 'bg-white dark:bg-[#30332a] text-[#4d7c0f] dark:text-[#d2f885] shadow-sm'
+                                : 'text-slate-600 dark:text-[#96949c]'
                             }`}
                           >
                             <Globe className="w-3.5 h-3.5 shrink-0" />
@@ -958,13 +1417,13 @@ export const ProfileModal: React.FC<Props> = ({
                         </div>
 
                         {worldLangOpen && (
-                          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2b2c33] space-y-2.5">
                             <input
                               type="text"
                               value={langSearch}
                               onChange={(e) => setLangSearch(e.target.value)}
                               placeholder={t(lang, 'searchLanguagesPlaceholder')}
-                              className="w-full min-h-[36px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              className="w-full min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33] text-xs focus:outline-none focus:ring-2 focus:ring-[#4d7c0f] dark:focus:ring-[#d2f885]/50"
                             />
                             <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
                               {filteredWorldLanguages.map((item) => {
@@ -976,8 +1435,8 @@ export const ProfileModal: React.FC<Props> = ({
                                     onClick={() => handleSelectLanguage(item.code)}
                                     className={`px-2.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 ${
                                       isSel
-                                        ? 'bg-blue-600 border-blue-600 text-white'
-                                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-blue-400'
+                                        ? 'bg-[#3f6212] dark:bg-[#d2f885] border-[#3f6212] dark:border-[#d2f885] text-white dark:text-[#1d2814]'
+                                        : 'bg-white dark:bg-[#15161b] border-slate-200 dark:border-[#2b2c33] text-slate-800 dark:text-[#f4f2f0] hover:border-[#4d7c0f] dark:hover:border-[#d2f885]/40'
                                     }`}
                                   >
                                     <div className="min-w-0">
@@ -986,7 +1445,7 @@ export const ProfileModal: React.FC<Props> = ({
                                       </div>
                                       <div
                                         className={`text-[10px] truncate ${
-                                          isSel ? 'text-blue-100' : 'text-slate-400'
+                                          isSel ? 'opacity-80' : 'text-slate-400 dark:text-[#777780]'
                                         }`}
                                       >
                                         {item.englishName}
@@ -1009,19 +1468,19 @@ export const ProfileModal: React.FC<Props> = ({
                       {t(lang, 'notificationsSection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3.5">
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3.5">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           {soundOn ? (
-                            <Volume2 className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
+                            <Volume2 className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] mt-0.5 shrink-0" />
                           ) : (
                             <VolumeX className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
                           )}
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'soundSettingLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
                               {t(lang, 'soundSettingHint')}
                             </div>
                           </div>
@@ -1034,18 +1493,18 @@ export const ProfileModal: React.FC<Props> = ({
                       </div>
 
                       {notifPermission !== 'unsupported' && (
-                        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                        <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
                           <div className="flex items-start gap-2.5 min-w-0">
                             {notifPermission === 'granted' ? (
-                              <BellRing className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                              <BellRing className="w-4 h-4 text-emerald-600 dark:text-[#d2f885] mt-0.5 shrink-0" />
                             ) : (
                               <Bell className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
                             )}
                             <div className="min-w-0">
-                              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                              <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                                 {t(lang, 'alertsSettingLabel')}
                               </div>
-                              <div className="text-xs text-slate-500 dark:text-slate-400">
+                              <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
                                 {notifPermission === 'granted'
                                   ? t(lang, 'bgAlertsActive')
                                   : notifPermission === 'denied'
@@ -1060,10 +1519,10 @@ export const ProfileModal: React.FC<Props> = ({
                             onClick={onRequestBgNotifications}
                             className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                               notifPermission === 'granted'
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#d2f885]'
                                 : notifPermission === 'denied'
-                                ? 'bg-slate-200 dark:bg-slate-800 text-slate-500'
-                                : 'bg-blue-600 hover:bg-blue-700 text-white'
+                                ? 'bg-slate-200 dark:bg-[#23242b] text-slate-500'
+                                : 'bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814]'
                             }`}
                           >
                             {notifPermission === 'granted'
@@ -1079,19 +1538,19 @@ export const ProfileModal: React.FC<Props> = ({
 
                   {/* Permissions & Device Storage */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-[#a6a4ad]">
                       {t(lang, 'permissionsStorageSection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <Camera className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <Camera className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'permCamera')}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            <div className="text-[11px] text-slate-500 dark:text-[#a6a4ad]">
                               {cameraPerm === 'granted'
                                 ? t(lang, 'permAllowed')
                                 : cameraPerm === 'denied'
@@ -1106,10 +1565,10 @@ export const ProfileModal: React.FC<Props> = ({
                           onClick={() => void handleRequestDevicePermission('camera')}
                           className={`min-h-[32px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
                             cameraPerm === 'granted'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#d2f885]'
                               : cameraPerm === 'denied'
                               ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                              : 'bg-blue-600 hover:bg-blue-700 text-white'
+                              : 'bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814]'
                           }`}
                         >
                           {cameraPerm === 'granted'
@@ -1120,14 +1579,14 @@ export const ProfileModal: React.FC<Props> = ({
                         </button>
                       </div>
 
-                      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <Mic className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <Mic className="w-4 h-4 text-emerald-600 dark:text-[#d2f885] shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'permMic')}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            <div className="text-[11px] text-slate-500 dark:text-[#a6a4ad]">
                               {micPerm === 'granted'
                                 ? t(lang, 'permAllowed')
                                 : micPerm === 'denied'
@@ -1142,10 +1601,10 @@ export const ProfileModal: React.FC<Props> = ({
                           onClick={() => void handleRequestDevicePermission('microphone')}
                           className={`min-h-[32px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
                             micPerm === 'granted'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#d2f885]'
                               : micPerm === 'denied'
                               ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                              : 'bg-blue-600 hover:bg-blue-700 text-white'
+                              : 'bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814]'
                           }`}
                         >
                           {micPerm === 'granted'
@@ -1156,14 +1615,14 @@ export const ProfileModal: React.FC<Props> = ({
                         </button>
                       </div>
 
-                      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <HardDrive className="w-4 h-4 text-slate-500 shrink-0" />
+                          <HardDrive className="w-4 h-4 text-slate-500 dark:text-[#a6a4ad] shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'permStorage')}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                            <div className="text-[11px] text-slate-500 dark:text-[#a6a4ad] font-mono-tabular">
                               {storageInfo.usedMb} MB / {storageInfo.quotaMb}
                             </div>
                           </div>
@@ -1173,27 +1632,27 @@ export const ProfileModal: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => void handleRequestStoragePersist()}
-                              className="min-h-[32px] px-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold whitespace-nowrap"
+                              className="min-h-[32px] px-2.5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-[11px] font-semibold whitespace-nowrap"
                             >
                               {t(lang, 'enablePersistenceBtn')}
                             </button>
                           )}
                           {storageInfo.persisted === true && (
-                            <span className="min-h-[32px] px-2.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-semibold inline-flex items-center">
+                            <span className="min-h-[32px] px-2.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-[#d2f885] text-[11px] font-semibold inline-flex items-center">
                               {t(lang, 'persistentActiveBtn')}
                             </span>
                           )}
                           <button
                             type="button"
                             onClick={() => void handleClearAppCache()}
-                            className="min-h-[32px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                            className="min-h-[32px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2f3038] bg-white dark:bg-[#15161b] hover:bg-slate-100 dark:hover:bg-[#23242b] text-[11px] font-semibold text-slate-700 dark:text-[#f4f2f0] whitespace-nowrap"
                           >
                             {t(lang, 'clearCacheBtn')}
                           </button>
                         </div>
                       </div>
                       {cacheNotice && (
-                        <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                        <p className="text-[11px] font-medium text-emerald-600 dark:text-[#d2f885]">
                           ✓ {cacheNotice}
                         </p>
                       )}
@@ -1202,24 +1661,24 @@ export const ProfileModal: React.FC<Props> = ({
 
                   {/* Privacy & Chat Behavior */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-[#a6a4ad]">
                       {t(lang, 'privacySection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3.5">
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3.5">
                       {/* Show / Hide Gmail */}
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <Mail
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
-                              showGmail ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
+                              showGmail ? 'text-[#4d7c0f] dark:text-[#d2f885]' : 'text-slate-400'
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'showGmailLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
                               {t(lang, 'showGmailHint')}
                             </div>
                           </div>
@@ -1232,23 +1691,23 @@ export const ProfileModal: React.FC<Props> = ({
                       </div>
 
                       {/* Online & Last Seen Audience Control */}
-                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                      <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] space-y-2">
                         <div className="flex items-start gap-2.5">
                           {onlineVisibility !== 'nobody' ? (
-                            <Eye className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                            <Eye className="w-4 h-4 text-emerald-600 dark:text-[#d2f885] mt-0.5 shrink-0" />
                           ) : (
                             <EyeOff className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
                           )}
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'onlineVisibilityLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
                               {t(lang, 'onlineVisibilityHint')}
                             </div>
                           </div>
                         </div>
-                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0e0f13] border border-slate-200 dark:border-[#24252c]">
                           {(
                             [
                               { id: 'everyone' as const, label: t(lang, 'visEveryone') },
@@ -1262,8 +1721,8 @@ export const ProfileModal: React.FC<Props> = ({
                               onClick={() => setOnlineVisibility(opt.id)}
                               className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
                                 onlineVisibility === opt.id
-                                  ? 'bg-blue-600 text-white shadow-sm'
-                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                                  ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] shadow-sm'
+                                  : 'text-slate-600 dark:text-[#96949c] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
                               }`}
                             >
                               {opt.label}
@@ -1272,18 +1731,18 @@ export const ProfileModal: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <CheckCheck
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
-                              readReceiptsEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                              readReceiptsEnabled ? 'text-emerald-600 dark:text-[#d2f885]' : 'text-slate-400'
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'readReceiptsLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
                               {t(lang, 'readReceiptsHint')}
                             </div>
                           </div>
@@ -1295,18 +1754,18 @@ export const ProfileModal: React.FC<Props> = ({
                         />
                       </div>
 
-                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <Search
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
-                              searchable ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
+                              searchable ? 'text-[#4d7c0f] dark:text-[#d2f885]' : 'text-slate-400'
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'searchableLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
                               {t(lang, 'searchableHint')}
                             </div>
                           </div>
@@ -1318,14 +1777,14 @@ export const ProfileModal: React.FC<Props> = ({
                         />
                       </div>
 
-                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
-                          <CornerDownLeft className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
+                          <CornerDownLeft className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] mt-0.5 shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'enterToSendLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
                               {t(lang, 'enterToSendHint')}
                             </div>
                           </div>
@@ -1341,25 +1800,25 @@ export const ProfileModal: React.FC<Props> = ({
 
                   {/* Security & App Lock (4-Digit PIN) */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-[#a6a4ad]">
                       {t(lang, 'securitySectionTitle')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <KeyRound
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
                               appLockConfig?.enabled
-                                ? 'text-emerald-600 dark:text-emerald-400'
+                                ? 'text-emerald-600 dark:text-[#d2f885]'
                                 : 'text-slate-400'
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
                               {t(lang, 'appLockLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
                               {t(lang, 'appLockHint')}
                             </div>
                           </div>
@@ -1371,7 +1830,7 @@ export const ProfileModal: React.FC<Props> = ({
                               setShowPinEditor(true);
                               setPinError('');
                             }}
-                            className="min-h-[34px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                            className="min-h-[34px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                           >
                             {t(lang, 'appLockSetBtn')}
                           </button>
@@ -1379,7 +1838,7 @@ export const ProfileModal: React.FC<Props> = ({
                       </div>
 
                       {appLockConfig?.enabled && !showPinEditor && (
-                        <div className="space-y-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                        <div className="space-y-2.5 pt-2.5 border-t border-slate-200 dark:border-[#2b2c33]">
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -1387,7 +1846,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 onClose();
                                 onLockAppNow();
                               }}
-                              className="min-h-[36px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                              className="min-h-[36px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                             >
                               <Lock className="w-3.5 h-3.5" />
                               <span>{t(lang, 'appLockNowBtn')}</span>
@@ -1399,7 +1858,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinDraft('');
                                 setPinError('');
                               }}
-                              className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold whitespace-nowrap"
+                              className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#2f3038] bg-white dark:bg-[#15161b] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-100 dark:hover:bg-[#23242b] text-xs font-semibold whitespace-nowrap"
                             >
                               {t(lang, 'appLockChangeBtn')}
                             </button>
@@ -1413,7 +1872,7 @@ export const ProfileModal: React.FC<Props> = ({
                           </div>
 
                           <div className="space-y-1.5">
-                            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <div className="text-[11px] font-medium text-slate-500 dark:text-[#a6a4ad]">
                               {t(lang, 'appLockAutoDelayLabel')}
                             </div>
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
@@ -1431,8 +1890,8 @@ export const ProfileModal: React.FC<Props> = ({
                                   onClick={() => handleDelayChange(opt.val)}
                                   className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
                                     autoLockMinutes === opt.val
-                                      ? 'bg-blue-600 text-white border-blue-600'
-                                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                                      ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] border-[#3f6212] dark:border-[#d2f885]'
+                                      : 'bg-white dark:bg-[#15161b] border-slate-200 dark:border-[#2b2c33] text-slate-600 dark:text-[#c7c5cc]'
                                   }`}
                                 >
                                   {t(lang, opt.key)}
@@ -1444,8 +1903,8 @@ export const ProfileModal: React.FC<Props> = ({
                       )}
 
                       {showPinEditor && (
-                        <div className="space-y-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        <div className="space-y-2.5 pt-2.5 border-t border-slate-200 dark:border-[#2b2c33]">
+                          <div className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
                             {t(lang, 'enterNewPinTitle')}
                           </div>
                           <div className="flex items-center gap-2">
@@ -1459,13 +1918,13 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinError('');
                               }}
                               placeholder={t(lang, 'confirmNewPinPlaceholder')}
-                              className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm font-mono-tabular tracking-widest text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33] text-sm font-mono-tabular tracking-widest text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#4d7c0f] dark:focus:ring-[#d2f885]/50"
                             />
                             <button
                               type="button"
                               disabled={pinSaving || pinDraft.length !== 4}
                               onClick={() => void handleSavePin()}
-                              className="min-h-[40px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                              className="min-h-[40px] px-3.5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-45 text-white dark:text-[#1d2814] text-xs font-semibold whitespace-nowrap shrink-0"
                             >
                               {pinSaving ? t(lang, 'saving') : t(lang, 'savePinBtn')}
                             </button>
@@ -1476,7 +1935,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinDraft('');
                                 setPinError('');
                               }}
-                              className="min-h-[40px] px-2.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-slate-400"
+                              className="min-h-[40px] px-2.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-[#a6a4ad]"
                             >
                               {t(lang, 'cancel')}
                             </button>
@@ -1497,9 +1956,9 @@ export const ProfileModal: React.FC<Props> = ({
                       {t(lang, 'blockedUsersTitle')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-2">
                       {blockedUids.length === 0 ? (
-                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-[#a6a4ad]">
                           <Ban className="w-4 h-4 shrink-0 text-slate-400" />
                           <span>{t(lang, 'noBlockedUsers')}</span>
                         </div>
@@ -1510,21 +1969,21 @@ export const ProfileModal: React.FC<Props> = ({
                             return (
                               <div
                                 key={bUid}
-                                className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                                className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33]"
                               >
                                 <div className="flex items-center gap-2 min-w-0">
                                   <UserAvatar
                                     name={prof?.displayName || 'User'}
                                     photoUrl={prof?.photoUrl}
                                     size="sm"
-                                    ringColorClass="ring-white dark:ring-slate-900"
+                                    ringColorClass="ring-white dark:ring-[#15161b]"
                                   />
                                   <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    <div className="text-xs font-semibold text-slate-900 dark:text-[#f4f2f0] truncate">
                                       {prof?.displayName || `${bUid.slice(0, 10)}...`}
                                     </div>
                                     {prof?.maskedEmail && (
-                                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono-tabular">
+                                      <div className="text-[10px] text-slate-500 dark:text-[#a6a4ad] truncate font-mono-tabular">
                                         {prof.maskedEmail}
                                       </div>
                                     )}
@@ -1541,7 +2000,7 @@ export const ProfileModal: React.FC<Props> = ({
                                       setUnblockingUid(null);
                                     }
                                   }}
-                                  className="min-h-[34px] px-3 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
+                                  className="min-h-[34px] px-3 rounded-lg bg-slate-100 dark:bg-[#23242b] hover:bg-slate-200 dark:hover:bg-[#2d2e36] text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] whitespace-nowrap shrink-0"
                                 >
                                   {unblockingUid === bUid ? (
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1559,41 +2018,41 @@ export const ProfileModal: React.FC<Props> = ({
 
                   {/* Legal & Privacy Policy Link */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-[#a6a4ad]">
                       {t(lang, 'legalSectionTitle')}
                     </div>
 
                     {(() => {
                       const privacyUrl = `${getPublicAppOrigin()}/?policy=privacy`;
                       return (
-                        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-2.5">
                           <div className="flex items-start justify-between gap-2.5">
                             <div className="flex items-start gap-2.5 min-w-0">
-                              <span className="w-8 h-8 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                              <span className="w-8 h-8 rounded-xl bg-lime-600/12 dark:bg-[#d2f885]/15 text-[#4d7c0f] dark:text-[#d2f885] flex items-center justify-center shrink-0">
                                 <ShieldCheck className="w-4 h-4" />
                               </span>
                               <div className="min-w-0">
-                                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                <div className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
                                   {t(lang, 'privacyPolicyLinkTitle')}
                                 </div>
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad]">
                                   {t(lang, 'privacyPolicyLinkDesc')}
                                 </p>
                               </div>
                             </div>
-                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold whitespace-nowrap shrink-0">
+                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-[#d2f885] text-[10px] font-semibold whitespace-nowrap shrink-0">
                               {t(lang, 'encryptionActiveBadge')}
                             </span>
                           </div>
 
-                          <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33]">
                             <a
                               href={privacyUrl}
                               onClick={(e) => {
                                 e.preventDefault();
                                 onOpenLegalModal('privacy');
                               }}
-                              className="flex-1 min-w-0 text-[11px] font-mono-tabular text-blue-600 dark:text-blue-400 hover:underline truncate"
+                              className="flex-1 min-w-0 text-[11px] font-mono-tabular text-[#4d7c0f] dark:text-[#d2f885] hover:underline truncate"
                             >
                               {privacyUrl}
                             </a>
@@ -1604,7 +2063,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 setCopiedPrivacyUrl(true);
                                 window.setTimeout(() => setCopiedPrivacyUrl(false), 1800);
                               }}
-                              className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#23242b] text-[11px] font-semibold text-slate-700 dark:text-[#f4f2f0] flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               {copiedPrivacyUrl ? (
                                 <>
@@ -1621,7 +2080,7 @@ export const ProfileModal: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => onOpenLegalModal('privacy')}
-                              className="min-h-[30px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="min-h-[30px] px-2.5 rounded-lg bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               <ExternalLink className="w-3 h-3" />
                               <span>{t(lang, 'openPrivacyPolicyBtn')}</span>
@@ -1646,10 +2105,10 @@ export const ProfileModal: React.FC<Props> = ({
                             key={item.id}
                             type="button"
                             onClick={() => onOpenLegalModal(item.id)}
-                            className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 text-left flex items-center gap-2 transition-colors"
+                            className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] hover:border-[#4d7c0f] dark:hover:border-[#d2f885]/50 text-left flex items-center gap-2 transition-colors"
                           >
-                            <Icon className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-tight line-clamp-2">
+                            <Icon className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+                            <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] leading-tight line-clamp-2">
                               {item.label}
                             </span>
                           </button>
@@ -1669,48 +2128,54 @@ export const ProfileModal: React.FC<Props> = ({
                   transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                   className="space-y-4"
                 >
-                  <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 flex items-start gap-3">
-                    <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <div className="p-4 rounded-2xl bg-lime-50/70 dark:bg-[#23261d]/75 border border-lime-200 dark:border-[#3c422c] flex items-start gap-3">
+                    <ShieldCheck className="w-5 h-5 text-[#4d7c0f] dark:text-[#d2f885] shrink-0 mt-0.5" />
                     <div className="space-y-1 min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-[#f4f2f0] truncate">
                         {privateInfo.email}
                       </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
                         {t(lang, 'unifiedChatNote')}
                       </p>
                     </div>
                   </div>
 
                   {/* Account Security Status & Policy Compliance */}
-                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                      <span className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0]">
                         {t(lang, 'securityStatusCardTitle')}
                       </span>
                       <button
                         type="button"
                         onClick={() => onOpenLegalModal('security')}
-                        className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
+                        className="text-[11px] font-semibold text-[#4d7c0f] dark:text-[#d2f885] hover:underline flex items-center gap-1"
                       >
                         <FileCheck2 className="w-3.5 h-3.5" />
                         <span>v{CURRENT_POLICY_VERSION}</span>
                       </button>
                     </div>
                     <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-400">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-[#d2f885]">
                         <Check className="w-3.5 h-3.5" />
                         {t(lang, 'verifiedGoogleBadge')}
                       </span>
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-500/12 text-blue-700 dark:text-blue-400">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-lime-500/12 text-[#4d7c0f] dark:text-[#d2f885]">
                         <Lock className="w-3.5 h-3.5" />
                         {t(lang, 'encryptionActiveBadge')}
                       </span>
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/12 text-indigo-700 dark:text-indigo-400">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-[#2a2b34] text-slate-700 dark:text-[#f4f2f0]">
                         <ShieldCheck className="w-3.5 h-3.5" />
                         {t(lang, 'strictIsolationBadge')}
                       </span>
+                      {privateInfo.ageVerified18Plus && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-[#d2f885]">
+                          <Check className="w-3.5 h-3.5" />
+                          {t(lang, 'ageVerifiedBadge')}
+                        </span>
+                      )}
                       {privateInfo.acceptedPolicyVersion === CURRENT_POLICY_VERSION && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-[#2a2b34] text-slate-700 dark:text-[#c7c5cc]">
                           <FileCheck2 className="w-3.5 h-3.5" />
                           {t(lang, 'policyAcceptedBadge')}
                         </span>
@@ -1719,21 +2184,21 @@ export const ProfileModal: React.FC<Props> = ({
                   </div>
 
                   {/* Export My Data (JSON) */}
-                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-[#f4f2f0]">
                         {t(lang, 'exportDataBtn')}
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad] mt-0.5">
                         {t(lang, 'exportDataHint')}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={onExportData}
-                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#23242b] text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
                     >
-                      <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <Download className="w-3.5 h-3.5 text-[#4d7c0f] dark:text-[#d2f885]" />
                       <span>JSON</span>
                     </button>
                   </div>
@@ -1742,14 +2207,14 @@ export const ProfileModal: React.FC<Props> = ({
                     type="button"
                     whileTap={{ scale: 0.98 }}
                     onClick={onSignOut}
-                    className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center justify-center gap-2 transition-colors"
+                    className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2f3038] bg-slate-50 dark:bg-[#1b1c22] hover:bg-slate-100 dark:hover:bg-[#23242b] text-sm font-medium text-slate-800 dark:text-[#f4f2f0] flex items-center justify-center gap-2 transition-colors"
                   >
                     <LogOut className="w-4 h-4" />
                     {t(lang, 'signOut')}
                   </motion.button>
 
                   {/* Delete Account Danger Zone */}
-                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] space-y-2">
                     {confirmDeleteAccount ? (
                       <motion.div
                         initial={{ opacity: 0, y: 4 }}
@@ -1764,7 +2229,7 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={deletingAccount}
                             onClick={() => setConfirmDeleteAccount(false)}
-                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300"
+                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-[#2f3038] bg-white dark:bg-[#15161b] text-xs font-medium text-slate-700 dark:text-[#c7c5cc]"
                           >
                             {t(lang, 'cancel')}
                           </button>
@@ -1808,11 +2273,11 @@ export const ProfileModal: React.FC<Props> = ({
 
           {/* Sticky Footer Save Action */}
           {activeTab !== 'account' && (
-            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3 shrink-0">
+            <div className="px-6 py-4 border-t border-slate-200 dark:border-[#24252c] bg-white/95 dark:bg-[#15161b]/95 flex items-center justify-between gap-3 shrink-0">
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-[#2f3038] text-xs font-medium text-slate-700 dark:text-[#c7c5cc] hover:bg-slate-50 dark:hover:bg-[#23242b]"
               >
                 {t(lang, 'cancel')}
               </button>
@@ -1820,7 +2285,7 @@ export const ProfileModal: React.FC<Props> = ({
                 type="submit"
                 whileTap={{ scale: 0.97 }}
                 disabled={saving || photoBusy || deletingAccount}
-                className="min-h-[42px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[42px] px-5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-sm font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shadow-sm"
               >
                 {savedToast ? (
                   <>
@@ -1845,8 +2310,23 @@ export const ProfileModal: React.FC<Props> = ({
         isOpen={avatarCameraOpen}
         mode="avatar"
         lang={lang}
-        onCaptureFile={(file) => handleAvatarFileOrCamera(file)}
+        onCaptureFile={(file) => {
+          setAvatarCameraOpen(false);
+          setError('');
+          setPendingCropBlob(file);
+        }}
         onClose={() => setAvatarCameraOpen(false)}
+      />
+
+      <AvatarCropModal
+        isOpen={Boolean(pendingCropBlob)}
+        sourceBlob={pendingCropBlob}
+        lang={lang}
+        onConfirmCropped={async (croppedBlob) => {
+          setPendingCropBlob(null);
+          await handleAvatarFileOrCamera(croppedBlob);
+        }}
+        onCancel={() => setPendingCropBlob(null)}
       />
     </div>
   );

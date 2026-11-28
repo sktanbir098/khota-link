@@ -30,8 +30,8 @@ export default defineConfig(() => {
           scope: '/',
           display: 'standalone',
           orientation: 'any',
-          theme_color: '#2563eb',
-          background_color: '#f8fafc',
+          theme_color: '#0c0d10',
+          background_color: '#0c0d10',
           icons: [
             {
               src: 'pwa-192x192.png',
@@ -99,7 +99,7 @@ export default defineConfig(() => {
       // in production builds. Do not remove.
       {
         name: 'copy-unbundled-src-assets',
-        apply: 'build',
+        apply: 'build' as const,
         closeBundle(error?: Error): void {
           if (error) {
             return;
@@ -117,6 +117,11 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
       },
+    },
+    build: {
+      sourcemap: false,
+      minify: 'esbuild' as const,
+      target: 'es2020',
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

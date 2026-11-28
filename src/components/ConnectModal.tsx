@@ -39,7 +39,7 @@ function renderHighlightedText(text: string, query: string): React.ReactNode {
     part.toLowerCase() === lowerQ ? (
       <mark
         key={idx}
-        className="bg-blue-100 dark:bg-blue-900/60 text-blue-800 dark:text-blue-200 rounded px-0.5 font-semibold"
+        className="bg-[#eef8d8] dark:bg-[#d2f885] text-[#1d2814] rounded px-0.5 font-semibold"
       >
         {part}
       </mark>
@@ -243,22 +243,22 @@ export const ConnectModal: React.FC<Props> = ({
         exit={{ opacity: 0, scale: 0.97, y: 14 }}
         transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl max-h-[92dvh] flex flex-col mobile-sheet-safe"
+        className="w-full max-w-md bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl max-h-[92dvh] flex flex-col mobile-sheet-safe"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
-          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/15" />
         </div>
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onClose}
               aria-label={t(lang, 'backBtn')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#202127] hover:bg-slate-200 dark:hover:bg-[#2a2b32] text-slate-700 dark:text-[#f4f2f0] shrink-0 transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
               {t(lang, 'connectModalTitle')}
             </h2>
           </div>
@@ -266,7 +266,7 @@ export const ConnectModal: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#202127] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -274,17 +274,17 @@ export const ConnectModal: React.FC<Props> = ({
 
         <div className="flex-1 min-h-0 p-4 sm:p-6 space-y-5 overflow-y-auto">
           {/* Segmented Method Tabs: Find People, Gmail & Invite Code */}
-          <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-[#0c0d10]/80 rounded-xl border border-slate-200 dark:border-[#2b2c33]">
             <button
               type="button"
               onClick={() => {
                 setTab('search');
                 setError('');
               }}
-              className={`min-h-[40px] px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                 tab === 'search'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
+                  ? 'bg-white dark:bg-[#30332a] text-slate-900 dark:text-[#d2f885] shadow-sm'
+                  : 'text-slate-600 dark:text-[#a6a4ad]'
               }`}
             >
               <Search className="w-3.5 h-3.5 shrink-0" />
@@ -296,10 +296,10 @@ export const ConnectModal: React.FC<Props> = ({
                 setTab('gmail');
                 setError('');
               }}
-              className={`min-h-[40px] px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                 tab === 'gmail'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
+                  ? 'bg-white dark:bg-[#30332a] text-slate-900 dark:text-[#d2f885] shadow-sm'
+                  : 'text-slate-600 dark:text-[#a6a4ad]'
               }`}
             >
               <Mail className="w-3.5 h-3.5 shrink-0" />
@@ -311,10 +311,10 @@ export const ConnectModal: React.FC<Props> = ({
                 setTab('invite');
                 setError('');
               }}
-              className={`min-h-[40px] px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                 tab === 'invite'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
+                  ? 'bg-white dark:bg-[#30332a] text-slate-900 dark:text-[#d2f885] shadow-sm'
+                  : 'text-slate-600 dark:text-[#a6a4ad]'
               }`}
             >
               <KeyRound className="w-3.5 h-3.5 shrink-0" />
@@ -325,21 +325,21 @@ export const ConnectModal: React.FC<Props> = ({
           {tab === 'search' ? (
             <div className="space-y-3.5">
               <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-400 dark:text-[#8e8e97] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={searchInputRef}
                   type="text"
                   value={peopleQuery}
                   onChange={(e) => setPeopleQuery(e.target.value)}
                   placeholder={t(lang, 'searchPeoplePlaceholder')}
-                  className="w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-slate-50 dark:bg-[#202127] border border-slate-200 dark:border-[#2a2b31] text-sm text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
                 />
                 {peopleQuery && (
                   <button
                     type="button"
                     onClick={() => setPeopleQuery('')}
                     aria-label="Clear"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center justify-center"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-[#f4f2f0] hover:bg-slate-200/70 dark:hover:bg-[#2a2b32] flex items-center justify-center"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -347,21 +347,21 @@ export const ConnectModal: React.FC<Props> = ({
               </div>
 
               {trimmedQueryLen < 3 && (
-                <p className="text-xs text-slate-500 dark:text-slate-400 px-0.5">
+                <p className="text-xs text-slate-500 dark:text-[#a6a4ad] px-0.5">
                   {t(lang, 'searchMinCharsHint')}
                 </p>
               )}
 
               {searchingPeople && peopleResults.length === 0 && (
-                <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-[#a6a4ad]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#3f6212] dark:text-[#d2f885]" />
                   <span>{t(lang, 'searchingPeople')}</span>
                 </div>
               )}
 
               {trimmedQueryLen >= 3 && !searchingPeople && peopleResults.length === 0 && (
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center space-y-2.5">
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2b2c33] text-center space-y-2.5">
+                  <p className="text-xs text-slate-600 dark:text-[#a6a4ad]">
                     {t(lang, 'noPeopleFound')}
                   </p>
                   <button
@@ -370,7 +370,7 @@ export const ConnectModal: React.FC<Props> = ({
                       if (peopleQuery.includes('@')) setGmail(peopleQuery.trim());
                       setTab('gmail');
                     }}
-                    className="min-h-[36px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                    className="min-h-[36px] px-3.5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-bold inline-flex items-center gap-1.5"
                   >
                     <Mail className="w-3.5 h-3.5" />
                     <span>{t(lang, 'cardGmailAction')}</span>
@@ -388,7 +388,7 @@ export const ConnectModal: React.FC<Props> = ({
                     return (
                       <div
                         key={person.uid}
-                        className="p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-800 flex items-center gap-3 transition-colors"
+                        className="p-2.5 rounded-xl bg-slate-50/90 dark:bg-[#1b1c22]/85 border border-slate-200/80 dark:border-[#2b2c33] hover:border-[#3f6212]/40 dark:hover:border-[#d2f885]/40 flex items-center gap-3 transition-colors"
                       >
                         <button
                           type="button"
@@ -404,21 +404,21 @@ export const ConnectModal: React.FC<Props> = ({
                             photoUrl={person.photoUrl}
                             size="md"
                             isOnline={isOnline}
-                            ringColorClass="ring-white dark:ring-slate-900"
+                            ringColorClass="ring-white dark:ring-[#15161b]"
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0] truncate">
                                 {renderHighlightedText(person.displayName, peopleQuery)}
                               </span>
                               {isConnected && (
                                 <UserCheck
-                                  className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                  className="w-3.5 h-3.5 text-emerald-600 dark:text-[#d2f885] shrink-0"
                                   aria-label={t(lang, 'alreadyConnectedBadge')}
                                 />
                               )}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            <div className="text-[11px] text-slate-500 dark:text-[#a6a4ad] truncate">
                               {person.maskedEmail || person.bio || t(lang, 'noBioYet')}
                             </div>
                           </div>
@@ -427,7 +427,7 @@ export const ConnectModal: React.FC<Props> = ({
                           type="button"
                           disabled={Boolean(startingUid)}
                           onClick={() => void handleStartWithPerson(person)}
-                          className="min-h-[36px] px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors"
+                          className="min-h-[36px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-50 text-white dark:text-[#1d2814] text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
                         >
                           {isBusy ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -496,14 +496,14 @@ export const ConnectModal: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#34353c] text-sm font-medium text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-50 dark:hover:bg-[#202127]"
                 >
                   {t(lang, 'cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={loading}
-                  className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium transition-colors"
+                  className="min-h-[44px] px-5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-50 text-white dark:text-[#1d2814] text-sm font-bold transition-colors"
                 >
                   {loading
                     ? t(lang, 'signingIn')

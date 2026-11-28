@@ -56,6 +56,9 @@ export interface CallSession {
   status: CallStateStatus;
   offerSdp: string;
   answerSdp: string;
+  connectedAtMs?: number;
+  endedAtMs?: number;
+  durationSec?: number;
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
@@ -168,6 +171,9 @@ export interface UserPrivateInfo {
   blockedUids?: string[];
   acceptedPolicyVersion?: string;
   acceptedPolicyAt?: Timestamp | null;
+  ageVerified18Plus?: boolean;
+  birthYear?: number;
+  ageVerifiedAt?: Timestamp | null;
   updatedAt: Timestamp | null;
 }
 

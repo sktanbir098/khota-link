@@ -1,5 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  User,
+} from 'firebase/auth';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   ArrowDown,
@@ -10,6 +18,7 @@ import {
   BellOff,
   BellRing,
   Bluetooth,
+  Calendar,
   Camera,
   Check,
   Copy,
@@ -18,18 +27,22 @@ import {
   FileText,
   Film,
   Globe,
+  History,
   ImagePlus,
   Info,
   KeyRound,
   Loader2,
   Lock,
   Mail,
+  Maximize2,
   MessageSquare,
   MessageSquarePlus,
   Mic,
   Moon,
+  PanelRight,
   Paperclip,
   Phone,
+  PhoneCall,
   Pin,
   Plus,
   Search,
@@ -38,6 +51,7 @@ import {
   Share2,
   ShieldCheck,
   Smile,
+  Sparkles,
   Square,
   Sun,
   Trash2,
@@ -68,6 +82,12 @@ import { SandDissolveHandle, SandDissolveOverlay } from './components/SandDissol
 import { STATUS_GRADIENTS, StatusModal } from './components/StatusModal';
 import { UserAvatar } from './components/UserAvatar';
 import { useOnlineStatus } from './hooks/usePWA';
+import {
+  AccentThemeConfig,
+  applyAccentCssVariables,
+  loadAccentTheme,
+  saveAccentTheme,
+} from './lib/accentTheme';
 import { getAppLockConfig, isAppLockEnabled } from './lib/appLock';
 import { formatFileSize, prepareAttachment, triggerFileDownload } from './lib/attachments';
 import { decryptVaultJson, encryptVaultJson } from './lib/cryptoVault';
@@ -88,6 +108,7 @@ import {
   markChatMessagesDelivered,
   markChatMessagesSeen,
   resolveChunkedAttachment,
+  saveAgeVerification,
   searchUserProfiles,
   sendChatMessage,
   setTypingStatus,
@@ -134,11 +155,18 @@ import {
   showBackgroundNotification,
   unlockAudioNow,
 } from './lib/sound';
-import { generateCallId, subscribeIncomingCalls, warmRtcConfig } from './lib/callService';
+import {
+  generateCallId,
+  subscribeCallHistory,
+  subscribeIncomingCalls,
+  warmRtcConfig,
+} from './lib/callService';
+import { formatCallLogSummaryText, parseCallLogText } from './lib/callLog';
 import {
   AppLanguage,
   AppTheme,
   CallMode,
+  CallSession,
   ChatMessage,
   ChatRoom,
   CURRENT_POLICY_VERSION,
@@ -262,17 +290,77 @@ function formatFullDateTime(
   return `${dateStr}, ${timeStr}`;
 }
 
+const PENDING_AGE_STORAGE_KEY = 'kl_pending_age_v1';
+
+function calculateAgeFromDob(dobStr: string): { age: number; birthYear: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dobStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dob = new Date(year, month - 1, day);
+  if (
+    Number.isNaN(dob.getTime()) ||
+    dob.getFullYear() !== year ||
+    dob.getMonth() !== month - 1 ||
+    dob.getDate() !== day
+  ) {
+    return null;
+  }
+  const now = new Date();
+  if (dob.getTime() > now.getTime()) return null;
+  let age = now.getFullYear() - year;
+  const monthDiff = now.getMonth() - (month - 1);
+  if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < day)) {
+    age -= 1;
+  }
+  return { age, birthYear: year };
+}
+
+function isEmbeddedAndroidWebView(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /; wv\b/i.test(ua) ||
+    /\b(FBAN|FBAV|Instagram|Line|MicroMessenger|WebView|wv)\b/i.test(ua) ||
+    Boolean((window as unknown as { Capacitor?: unknown; Android?: unknown }).Capacitor) ||
+    Boolean((window as unknown as { Android?: unknown }).Android)
+  );
+}
+
+function readPendingAgeOption(): { birthYear: number; ageVerified18Plus: true } | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = sessionStorage.getItem(PENDING_AGE_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { birthYear?: number; ageVerified18Plus?: boolean };
+    if (
+      parsed &&
+      parsed.ageVerified18Plus === true &&
+      typeof parsed.birthYear === 'number' &&
+      parsed.birthYear >= 1900
+    ) {
+      return { birthYear: Math.trunc(parsed.birthYear), ageVerified18Plus: true };
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return undefined;
+}
+
 export default function App() {
-  // Theme (Light default | Dark) & language
+  // Theme (Afterglow Dark default | Crisp Light) & language
   const [themeMode, setThemeMode] = useState<AppTheme>(() => {
-    if (typeof window === 'undefined') return 'light';
+    if (typeof window === 'undefined') return 'dark';
     if (localStorage.getItem('kl_theme_user_picked') === '1') {
       const stored = localStorage.getItem('kl_theme');
       if (stored === 'light' || stored === 'dark') return stored;
-      if (stored === 'glass') return 'light';
+      if (stored === 'glass') return 'dark';
     }
-    return 'light';
+    return 'dark';
   });
+  const [accentTheme, setAccentTheme] = useState<AccentThemeConfig>(() => loadAccentTheme());
   const [lang, setLang] = useState<AppLanguage>(() => {
     if (typeof window === 'undefined') return 'en';
     return normalizeAppLanguage(localStorage.getItem('kl_lang'));
@@ -296,6 +384,12 @@ export default function App() {
   const [agreePrivacy, setAgreePrivacy] = useState(false);
   const [agreeSecurity, setAgreeSecurity] = useState(false);
   const [consentFlash, setConsentFlash] = useState(false);
+  const [dobInput, setDobInput] = useState('');
+  const [underageError, setUnderageError] = useState('');
+  const [ageModalDob, setAgeModalDob] = useState('');
+  const [ageModalError, setAgeModalError] = useState('');
+  const [under18Blocked, setUnder18Blocked] = useState(false);
+  const [savingAge, setSavingAge] = useState(false);
   const isOnline = useOnlineStatus();
   const hasNetlifyBadge = useFloatingBadgeClearance();
   const sandDissolveRef = useRef<SandDissolveHandle | null>(null);
@@ -329,7 +423,11 @@ export default function App() {
   const [preparingAttachment, setPreparingAttachment] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
-  const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{
+    url: string;
+    name: string;
+    isAvatar?: boolean;
+  } | null>(null);
   const [chatError, setChatError] = useState('');
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [voiceRecordSeconds, setVoiceRecordSeconds] = useState(0);
@@ -343,8 +441,11 @@ export default function App() {
   );
 
   // Navigation & filters
-  const [filterTab, setFilterTab] = useState<'all' | 'gmail' | 'nearby'>('all');
+  const [filterTab, setFilterTab] = useState<'all' | 'unread' | 'gmail' | 'nearby'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
+  const [inChatSearchQuery, setInChatSearchQuery] = useState('');
+  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
   const [workspaceView, setWorkspaceView] = useState<'hub' | 'chat' | 'bluetooth' | 'gemini'>('hub');
   const [officialMailerReady, setOfficialMailerReady] = useState<boolean | null>(null);
   const [pendingEmailsByChat, setPendingEmailsByChat] = useState<Record<string, string>>({});
@@ -414,6 +515,7 @@ export default function App() {
   const [previewedUser, setPreviewedUser] = useState<UserSearchResult | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [profileModalTab, setProfileModalTab] = useState<'profile' | 'settings' | 'account'>('profile');
+  const [callHistory, setCallHistory] = useState<CallSession[]>([]);
   const [peerProfileModalOpen, setPeerProfileModalOpen] = useState(false);
   const [headerLangOpen, setHeaderLangOpen] = useState(false);
   const [headerLangSearch, setHeaderLangSearch] = useState('');
@@ -640,6 +742,16 @@ export default function App() {
     localStorage.setItem('kl_theme', themeMode);
   }, [themeMode]);
 
+  // Apply dynamic Classic Blue / Afterglow / Custom color tokens to <html>
+  useLayoutEffect(() => {
+    applyAccentCssVariables(accentTheme, themeMode === 'dark');
+  }, [accentTheme, themeMode]);
+
+  const handleChangeAccentTheme = (next: AccentThemeConfig) => {
+    setAccentTheme(next);
+    saveAccentTheme(next);
+  };
+
   const handleSelectThemeMode = (mode: AppTheme) => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('kl_theme_user_picked', '1');
@@ -744,8 +856,29 @@ export default function App() {
     localStorage.setItem('kl_pinned_chats', JSON.stringify(pinnedChatIds));
   }, [pinnedChatIds]);
 
-  // Auth listener (with offline fast-ready guard so offline Bluetooth/Code never hangs)
+  // Auth listener & OAuth Redirect capture (with offline fast-ready guard so offline Bluetooth/Code never hangs)
   useEffect(() => {
+    void getRedirectResult(auth)
+      .then((result) => {
+        if (result) {
+          captureGmailTokenFromCredential(GoogleAuthProvider.credentialFromResult(result));
+          if (result.user) {
+            justSignedInUidRef.current = result.user.uid;
+            setAppLocked(false);
+          }
+        }
+      })
+      .catch((err) => {
+        const code = (err as { code?: string })?.code || '';
+        const msg = err instanceof Error ? err.message : '';
+        if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+          const host = typeof window !== 'undefined' ? window.location.hostname : '';
+          setAuthError(`UNAUTHORIZED_DOMAIN::${host}`);
+        } else if (code && code !== 'auth/popup-closed-by-user') {
+          setAuthError(formatFriendlyError(err) || msg);
+        }
+      });
+
     const offlineFallbackTimer =
       typeof navigator !== 'undefined' && navigator.onLine === false
         ? window.setTimeout(() => {
@@ -772,7 +905,15 @@ export default function App() {
       }
 
       try {
-        const { publicProfile: pub, privateInfo: priv } = await ensureUserProfile(user);
+        const pendingAge = readPendingAgeOption();
+        const { publicProfile: pub, privateInfo: priv } = await ensureUserProfile(user, pendingAge);
+        if (pendingAge && priv.ageVerified18Plus === true) {
+          try {
+            sessionStorage.removeItem(PENDING_AGE_STORAGE_KEY);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
         setPublicProfile(pub);
         setPrivateInfo(priv);
         setAuthError('');
@@ -946,14 +1087,26 @@ export default function App() {
     };
   }, [publicProfile?.uid]);
 
-  // Subscribe to peer profiles for real-time online/offline avatar indicators
+  // Subscribe to peer profiles across chats AND call history so peer account identity always hydrates
   const peerUidsKey = useMemo(() => {
     if (!publicProfile) return '';
-    const ids = chats
-      .map((c) => c.participantIds.find((id) => id !== publicProfile.uid))
-      .filter((id): id is string => Boolean(id));
+    const ids: string[] = [];
+    for (const c of chats) {
+      for (const id of c.participantIds) {
+        if (id && id !== publicProfile.uid) ids.push(id);
+      }
+    }
+    for (const call of callHistory) {
+      if (call.callerUid && call.callerUid !== publicProfile.uid) ids.push(call.callerUid);
+      if (call.calleeUid && call.calleeUid !== publicProfile.uid) ids.push(call.calleeUid);
+      if (Array.isArray(call.participantIds)) {
+        for (const id of call.participantIds) {
+          if (id && id !== publicProfile.uid) ids.push(id);
+        }
+      }
+    }
     return Array.from(new Set(ids)).sort().join(',');
-  }, [chats, publicProfile]);
+  }, [chats, callHistory, publicProfile]);
 
   useEffect(() => {
     if (!peerUidsKey) {
@@ -1003,6 +1156,15 @@ export default function App() {
         });
       }
     });
+  }, [publicProfile?.uid]);
+
+  // Subscribe globally to user's full call history
+  useEffect(() => {
+    if (!publicProfile?.uid) {
+      setCallHistory([]);
+      return;
+    }
+    return subscribeCallHistory(publicProfile.uid, setCallHistory);
   }, [publicProfile?.uid]);
 
   // Subscribe to user's chats + play incoming chime & show alert banner on new messages
@@ -1514,7 +1676,11 @@ export default function App() {
 
   const filteredChats = useMemo(() => {
     const matches = chats.filter((chat) => {
-      if (filterTab !== 'all' && chat.channel !== filterTab) return false;
+      if (filterTab === 'unread') {
+        if (!unreadChatIds.has(chat.id)) return false;
+      } else if (filterTab !== 'all' && chat.channel !== filterTab) {
+        return false;
+      }
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
       const peerId = chat.participantIds.find((id) => id !== publicProfile?.uid);
@@ -1538,7 +1704,7 @@ export default function App() {
       if (bPinIdx !== undefined) return 1;
       return 0;
     });
-  }, [chats, filterTab, searchQuery, pinnedOrderMap, peerProfiles, publicProfile?.uid]);
+  }, [chats, filterTab, unreadChatIds, searchQuery, pinnedOrderMap, peerProfiles, publicProfile?.uid]);
 
   const handleTogglePinChat = useCallback(
     (chatId: string) => {
@@ -1644,17 +1810,55 @@ export default function App() {
     [chats, unreadChatIds]
   );
 
-  const handleGoogleSignIn = async () => {
-    unlockAudioNow();
+  const validatePreAuthRequirements = (): { birthYear: number; ageVerified18Plus: true } | null => {
+    const parsedDob = calculateAgeFromDob(dobInput);
+    if (!parsedDob || parsedDob.age < 18) {
+      setUnderageError(t(lang, 'age18RequiredError'));
+      setConsentFlash(true);
+      window.setTimeout(() => setConsentFlash(false), 550);
+      return null;
+    }
+    setUnderageError('');
     if (!agreeTerms || !agreePrivacy || !agreeSecurity) {
       setAuthError(t(lang, 'consentMissingError'));
       setConsentFlash(true);
       window.setTimeout(() => setConsentFlash(false), 550);
-      return;
+      return null;
     }
+    const pendingOpt = { birthYear: parsedDob.birthYear, ageVerified18Plus: true as const };
+    try {
+      sessionStorage.setItem(PENDING_AGE_STORAGE_KEY, JSON.stringify(pendingOpt));
+    } catch {
+      // Ignore storage failure
+    }
+    return pendingOpt;
+  };
+
+  const handleGoogleRedirectSignIn = async () => {
+    unlockAudioNow();
+    const pendingOpt = validatePreAuthRequirements();
+    if (!pendingOpt) return;
     setAuthError('');
     setAuthLoading(true);
     try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      setAuthError(formatFriendlyError(err));
+      setAuthLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    unlockAudioNow();
+    const pendingOpt = validatePreAuthRequirements();
+    if (!pendingOpt) return;
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      if (isEmbeddedAndroidWebView()) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       const result = await signInWithPopup(auth, googleProvider);
       captureGmailTokenFromCredential(GoogleAuthProvider.credentialFromResult(result));
       setGuestBluetoothOpen(false);
@@ -1662,7 +1866,15 @@ export default function App() {
       if (result.user) {
         justSignedInUidRef.current = result.user.uid;
         setAppLocked(false);
-        const { publicProfile: pub, privateInfo: priv } = await ensureUserProfile(result.user);
+        const { publicProfile: pub, privateInfo: priv } = await ensureUserProfile(
+          result.user,
+          pendingOpt
+        );
+        try {
+          sessionStorage.removeItem(PENDING_AGE_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
         setFirebaseUser(result.user);
         setPublicProfile(pub);
         setPrivateInfo(priv);
@@ -1688,17 +1900,60 @@ export default function App() {
         setAuthError(
           `UNAUTHORIZED_DOMAIN::${host}`
         );
-      } else if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
-        setAuthError(
-          lang === 'bn'
-            ? 'ব্রাউজার লগইন পপআপ ব্লক করেছে। অনুগ্রহ করে এই সাইটের জন্য pop-up চালু করে আবার চেষ্টা করুন।'
-            : 'Browser blocked the Google sign-in popup. Please allow pop-ups for this site and try again.'
-        );
+      } else if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        msg.includes('popup-blocked')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          setAuthError(
+            lang === 'bn'
+              ? 'ব্রাউজার লগইন পপআপ ব্লক করেছে। নিচের Redirect লগইন বাটন ব্যবহার করুন।'
+              : 'Popup blocked by browser/WebView. Use the Redirect Sign-In button below.'
+          );
+        }
       } else {
         setAuthError(formatFriendlyError(err) || msg);
       }
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const handleConfirmAgeModal = async () => {
+    if (!publicProfile || savingAge) return;
+    const parsed = calculateAgeFromDob(ageModalDob);
+    if (!parsed) {
+      setAgeModalError(t(lang, 'age18RequiredError'));
+      return;
+    }
+    if (parsed.age < 18) {
+      setUnder18Blocked(true);
+      setAgeModalError(t(lang, 'age18RequiredError'));
+      return;
+    }
+    setAgeModalError('');
+    setSavingAge(true);
+    try {
+      await saveAgeVerification({ uid: publicProfile.uid, birthYear: parsed.birthYear });
+      setPrivateInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              ageVerified18Plus: true,
+              birthYear: parsed.birthYear,
+            }
+          : prev
+      );
+      setUnder18Blocked(false);
+      setAgeModalDob('');
+    } catch (err) {
+      setAgeModalError(formatFriendlyError(err));
+    } finally {
+      setSavingAge(false);
     }
   };
 
@@ -1708,8 +1963,18 @@ export default function App() {
     setAgreeTerms(false);
     setAgreePrivacy(false);
     setAgreeSecurity(false);
+    setDobInput('');
+    setUnderageError('');
+    setAgeModalDob('');
+    setAgeModalError('');
+    setUnder18Blocked(false);
     setAuthError('');
     justSignedInUidRef.current = null;
+    try {
+      sessionStorage.removeItem(PENDING_AGE_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
     clearGmailAccessToken();
     if (publicProfile?.uid) {
       await updateUserPresence(publicProfile.uid, 'offline');
@@ -1919,8 +2184,12 @@ export default function App() {
 
     const targetChat = activeChat;
     const clientMsgId = createClientMessageId(targetChat.id);
+    const parsedReplyCall = replyingTo ? parseCallLogText(replyingTo.text) : null;
     const replySnippet = replyingTo
-      ? (replyingTo.text || replyingTo.attachmentName || '').slice(0, 120)
+      ? (parsedReplyCall
+          ? formatCallLogSummaryText(parsedReplyCall, lang, publicProfile.uid)
+          : replyingTo.text || replyingTo.attachmentName || ''
+        ).slice(0, 120)
       : '';
 
     clearOwnTyping(targetChat.id);
@@ -2234,6 +2503,8 @@ export default function App() {
     unlockAudioNow();
     if (activeChatId !== chatId) {
       setMessages([]);
+      setInChatSearchOpen(false);
+      setInChatSearchQuery('');
     }
     pendingSnapBottomChatRef.current = chatId;
     userScrolledUpInOpenRef.current = false;
@@ -2335,14 +2606,14 @@ export default function App() {
 
   if (!authReady) {
     appBody = (
-      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
-        <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-[100dvh] flex items-center justify-center bg-[#f3f4f0] dark:bg-[#0c0d10] p-6">
+        <div className="w-7 h-7 border-2 border-[#3f6212] dark:border-[#d2f885] border-t-transparent rounded-full animate-spin" />
       </div>
     );
   } else if (!firebaseUser || !publicProfile || !privateInfo) {
     if (guestBluetoothOpen) {
       appBody = (
-        <div className="h-[100dvh] w-full flex flex-col bg-white dark:bg-slate-950">
+        <div className="h-[100dvh] w-full flex flex-col bg-[#f3f4f0] dark:bg-[#0c0d10]">
           <BluetoothNearbyPanel
             lang={lang}
             currentUser={null}
@@ -2361,13 +2632,18 @@ export default function App() {
         </div>
       );
     } else {
+      const preAuthDobParsed = dobInput ? calculateAgeFromDob(dobInput) : null;
+      const isPreAuthDobUnder18 = Boolean(dobInput && (!preAuthDobParsed || preAuthDobParsed.age < 18));
+      const isPreAuthDobValid = Boolean(preAuthDobParsed && preAuthDobParsed.age >= 18);
+      const todayMaxDate = new Date().toISOString().split('T')[0];
+
       appBody = (
-      <div className="h-[100dvh] w-full overflow-y-auto overflow-x-hidden overscroll-y-auto bg-slate-50 dark:bg-slate-950 flex flex-col">
+      <div className="h-[100dvh] w-full overflow-y-auto overflow-x-hidden overscroll-y-auto bg-[#f3f4f0] dark:bg-[#0c0d10] dark:bg-[radial-gradient(ellipse_at_top_right,rgba(210,248,133,0.06),transparent_48%)] flex flex-col">
         {/* Clean 3-zone Top Bar */}
-        <header className="sticky top-0 z-30 shrink-0 px-3 sm:px-6 py-3 sm:py-3.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex items-center justify-between gap-2 sm:gap-6">
+        <header className="sticky top-0 z-30 shrink-0 px-3 sm:px-6 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#15161b]/85 backdrop-blur-xl flex items-center justify-between gap-2 sm:gap-6">
           <LoopLyLogo variant="compact" className="shrink-0" />
 
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-[#a6a4ad]">
             <span className="whitespace-nowrap shrink-0">Gmail</span>
             <span className="whitespace-nowrap shrink-0">Invite Code</span>
             <span className="whitespace-nowrap shrink-0">Offline Code / QR</span>
@@ -2376,7 +2652,7 @@ export default function App() {
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton lang={lang} />
-            <div className="hidden sm:grid grid-cols-2 gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <div className="hidden sm:grid grid-cols-2 gap-0.5 p-0.5 rounded-xl bg-slate-100/90 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33]">
               {(
                 [
                   { id: 'light' as const, label: t(lang, 'lightMode'), Icon: Sun },
@@ -2393,9 +2669,9 @@ export default function App() {
                     className={`min-h-[34px] px-3 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                       active
                         ? opt.id === 'dark'
-                          ? 'bg-slate-800 text-white shadow-xs'
+                          ? 'bg-[#30332a] text-[#d2f885] shadow-xs'
                           : 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        : 'text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -2408,10 +2684,10 @@ export default function App() {
               type="button"
               onClick={cycleThemeMode}
               aria-label="Switch theme"
-              className="sm:hidden min-h-[38px] px-2 flex items-center justify-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900"
+              className="sm:hidden min-h-[38px] px-2 flex items-center justify-center gap-1 rounded-xl border border-slate-200 dark:border-[#2b2c33] text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-100 dark:hover:bg-[#1e1f26]"
             >
               {themeMode === 'dark' ? (
-                <Moon className="w-4 h-4 shrink-0" />
+                <Moon className="w-4 h-4 shrink-0 text-[#d2f885]" />
               ) : (
                 <Sun className="w-4 h-4 text-amber-500 shrink-0" />
               )}
@@ -2432,8 +2708,8 @@ export default function App() {
               }
               className={`min-h-[38px] min-w-[38px] px-2.5 flex items-center justify-center rounded-xl border transition-colors ${
                 headerLangOpen
-                  ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-300 dark:border-blue-700 text-blue-600 dark:text-blue-400'
-                  : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900'
+                  ? 'bg-[#3f6212]/10 dark:bg-[#30332a] border-[#3f6212]/30 dark:border-[#d2f885]/40 text-[#3f6212] dark:text-[#d2f885]'
+                  : 'border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-100 dark:hover:bg-[#1e1f26]'
               }`}
             >
               <Globe className="w-4 h-4 shrink-0" />
@@ -2447,12 +2723,12 @@ export default function App() {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 4, scale: 0.97 }}
                   transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
-                  className="fixed top-[58px] sm:top-[62px] right-3 sm:right-6 z-50 w-[min(340px,calc(100vw-24px))] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+                  className="fixed top-[58px] sm:top-[62px] right-3 sm:right-6 z-50 w-[min(340px,calc(100vw-24px))] bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-2xl shadow-2xl overflow-hidden"
                 >
-                  <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-[#24252c] flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <Globe className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      <Globe className="w-4 h-4 text-[#3f6212] dark:text-[#d2f885] shrink-0" />
+                      <span className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
                         {t(lang, 'allLanguagesLabel')}
                       </span>
                     </div>
@@ -2460,13 +2736,13 @@ export default function App() {
                       type="button"
                       onClick={() => setHeaderLangOpen(false)}
                       aria-label="Close"
-                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1e1f26]"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <div className="p-2.5 border-b border-slate-100 dark:border-slate-800">
+                  <div className="p-2.5 border-b border-slate-100 dark:border-[#24252c]">
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
@@ -2474,14 +2750,14 @@ export default function App() {
                         value={headerLangSearch}
                         onChange={(e) => setHeaderLangSearch(e.target.value)}
                         placeholder={t(lang, 'searchLanguagesPlaceholder')}
-                        className="w-full min-h-[36px] pl-8 pr-8 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        className="w-full min-h-[36px] pl-8 pr-8 rounded-xl bg-slate-50 dark:bg-[#0c0d10] border border-slate-200 dark:border-[#2b2c33] text-xs text-slate-900 dark:text-[#f4f2f0] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
                       />
                       {headerLangSearch && (
                         <button
                           type="button"
                           onClick={() => setHeaderLangSearch('')}
                           aria-label="Clear"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#f4f2f0]"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -2511,15 +2787,15 @@ export default function App() {
                           }}
                           className={`px-2.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 ${
                             isSel
-                              ? 'bg-blue-600 border-blue-600 text-white'
-                              : 'bg-slate-50/70 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 hover:border-blue-400'
+                              ? 'bg-[#3f6212] dark:bg-[#d2f885] border-[#3f6212] dark:border-[#d2f885] text-white dark:text-[#1d2814]'
+                              : 'bg-slate-50/70 dark:bg-[#0c0d10]/80 border-slate-200 dark:border-[#2b2c33] text-slate-800 dark:text-[#f4f2f0] hover:border-[#3f6212]/40 dark:hover:border-[#d2f885]/40'
                           }`}
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-semibold truncate">{item.nativeName}</div>
                             <div
                               className={`text-[10px] truncate ${
-                                isSel ? 'text-blue-100' : 'text-slate-400'
+                                isSel ? 'text-lime-100 dark:text-[#1d2814]/75' : 'text-slate-400 dark:text-[#777780]'
                               }`}
                             >
                               {item.englishName}
@@ -2554,23 +2830,23 @@ export default function App() {
             className="max-w-5xl w-full mx-auto my-auto grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 lg:gap-8 items-stretch"
           >
             {/* Left Sign-in Column */}
-            <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 lg:p-8 flex flex-col justify-between space-y-5 sm:space-y-6">
+            <div className="md:col-span-7 bg-white/90 dark:bg-[#15161b]/88 backdrop-blur-2xl border border-slate-200/85 dark:border-[#2b2c33] rounded-3xl p-4 sm:p-6 lg:p-8 flex flex-col justify-between space-y-5 sm:space-y-6 shadow-xl shadow-black/5 dark:shadow-black/45">
               <div className="space-y-4">
                 <LoopLyLogo variant="hero" />
                 <div className="space-y-2.5 pt-1">
-                  <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                  <p className="text-xs font-semibold tracking-wide text-[#3f6212] dark:text-[#d2f885]">
                     Gmail · Invite Code · Bluetooth · Nearby P2P
                   </p>
-                  <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
+                  <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-slate-900 dark:text-[#f4f2f0] text-balance">
                     {t(lang, 'tagline')}
                   </h1>
-                  <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+                  <p className="text-sm sm:text-base text-slate-600 dark:text-[#a6a4ad] leading-relaxed max-w-xl">
                     Sign in once with your Gmail account and chat effortlessly using Gmail addresses, invite codes, or pair nearby devices directly over Web Bluetooth and 6-digit QR rooms.
                   </p>
                 </div>
               </div>
 
-              <div className="space-y-4">
+              <div className="space-y-3.5">
                 {authError && (
                   <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 leading-relaxed space-y-2">
                     {authError.startsWith('UNAUTHORIZED_DOMAIN::') ? (
@@ -2580,8 +2856,8 @@ export default function App() {
                             ? 'এই ডোমেইনটি এখনো Firebase Authorized Domains-এ যুক্ত নেই। Firebase Console -> Authentication -> Settings -> Authorized domains-এ নিচের ডোমেইনটি যোগ করুন:'
                             : 'This domain is not yet allowlisted in Firebase Auth. Add this hostname under Firebase Console -> Authentication -> Settings -> Authorized domains:'}
                         </p>
-                        <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/80 dark:bg-slate-900 border border-red-200 dark:border-red-900">
-                          <code className="font-mono-tabular text-[11px] text-slate-900 dark:text-slate-100 truncate">
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/80 dark:bg-[#0c0d10] border border-red-200 dark:border-red-900">
+                          <code className="font-mono-tabular text-[11px] text-slate-900 dark:text-[#f4f2f0] truncate">
                             {authError.replace('UNAUTHORIZED_DOMAIN::', '')}
                           </code>
                           <button
@@ -2603,18 +2879,63 @@ export default function App() {
                   </div>
                 )}
 
+                {/* Mandatory 18+ Age Verification DOB Field */}
+                <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#111216]/85 border border-slate-200/80 dark:border-[#2b2c33] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="preauth-dob"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-[#f4f2f0]"
+                    >
+                      <Calendar className="w-3.5 h-3.5 text-[#3f6212] dark:text-[#d2f885] shrink-0" />
+                      <span>{t(lang, 'dobLabel')}</span>
+                    </label>
+                    {isPreAuthDobValid && (
+                      <span className="text-[11px] font-semibold text-[#3f6212] dark:text-[#d2f885]">
+                        {t(lang, 'ageVerifiedBadge')}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    id="preauth-dob"
+                    type="date"
+                    max={todayMaxDate}
+                    value={dobInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDobInput(val);
+                      const parsed = val ? calculateAgeFromDob(val) : null;
+                      if (val && (!parsed || parsed.age < 18)) {
+                        setUnderageError(t(lang, 'age18RequiredError'));
+                      } else {
+                        setUnderageError('');
+                      }
+                      setAuthError('');
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#0c0d10] border border-slate-200 dark:border-[#2b2c33] text-xs font-medium text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
+                  />
+                  {isPreAuthDobUnder18 || underageError ? (
+                    <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 leading-snug">
+                      {underageError || t(lang, 'age18RequiredError')}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad]">
+                      {t(lang, 'dobHint')}
+                    </p>
+                  )}
+                </div>
+
                 {/* 3 Mandatory Unchecked Security & Legal Agreements */}
                 <motion.div
                   animate={consentFlash ? { x: [0, -6, 6, -4, 4, 0] } : { x: 0 }}
                   transition={{ duration: 0.35 }}
-                  className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2"
+                  className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#111216]/85 border border-slate-200/80 dark:border-[#2b2c33] space-y-2"
                 >
-                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200/80 dark:border-slate-800">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200/80 dark:border-[#24252c]">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-[#f4f2f0]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#3f6212] dark:text-[#d2f885] shrink-0" />
                       <span>{t(lang, 'encryptionActiveBadge')}</span>
                     </span>
-                    <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    <span className="text-[10px] font-medium text-slate-500 dark:text-[#a6a4ad]">
                       {agreeTerms && agreePrivacy && agreeSecurity ? '3 / 3 ✓' : `${Number(agreeTerms) + Number(agreePrivacy) + Number(agreeSecurity)} / 3`}
                     </span>
                   </div>
@@ -2660,8 +2981,8 @@ export default function App() {
                       key={box.id}
                       className={`min-h-[44px] px-2.5 py-2 rounded-xl border transition-colors flex items-center gap-3 cursor-pointer ${
                         box.checked
-                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/60'
-                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-700'
+                          ? 'bg-lime-50/80 dark:bg-[#30332a]/55 border-lime-300 dark:border-[#d2f885]/30'
+                          : 'bg-white dark:bg-[#15161b] border-slate-200 dark:border-[#2b2c33] hover:border-[#3f6212]/40 dark:hover:border-[#d2f885]/40'
                       }`}
                       onClick={box.onToggle}
                     >
@@ -2676,13 +2997,13 @@ export default function App() {
                         }}
                         className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
                           box.checked
-                            ? 'bg-blue-600 border-blue-600 text-white'
-                            : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-600 text-transparent'
+                            ? 'bg-[#3f6212] dark:bg-[#d2f885] border-[#3f6212] dark:border-[#d2f885] text-white dark:text-[#1d2814]'
+                            : 'bg-white dark:bg-[#0c0d10] border-slate-300 dark:border-[#3a3c47] text-transparent'
                         }`}
                       >
                         <Check className="w-3.5 h-3.5 stroke-[3]" />
                       </button>
-                      <span className="text-xs text-slate-700 dark:text-slate-200 leading-snug">
+                      <span className="text-xs text-slate-700 dark:text-[#f4f2f0] leading-snug">
                         {box.prefix}{' '}
                         <button
                           type="button"
@@ -2690,7 +3011,7 @@ export default function App() {
                             e.stopPropagation();
                             setLegalModalState({ open: true, tab: box.tab });
                           }}
-                          className="font-semibold text-blue-600 dark:text-blue-400 hover:underline inline"
+                          className="font-semibold text-[#3f6212] dark:text-[#d2f885] hover:underline inline"
                         >
                           {box.linkLabel}
                         </button>
@@ -2702,13 +3023,27 @@ export default function App() {
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.98 }}
-                  disabled={authLoading || !agreeTerms || !agreePrivacy || !agreeSecurity}
+                  disabled={
+                    authLoading || !isPreAuthDobValid || !agreeTerms || !agreePrivacy || !agreeSecurity
+                  }
                   onClick={handleGoogleSignIn}
-                  className="w-full min-h-[48px] px-6 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold shadow-md shadow-blue-600/20 transition-all flex items-center justify-center gap-2.5"
+                  className="w-full min-h-[48px] px-6 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-45 disabled:cursor-not-allowed text-white dark:text-[#1d2814] text-sm font-bold shadow-lg shadow-lime-900/15 dark:shadow-black/40 transition-all flex items-center justify-center gap-2.5"
                 >
                   <Mail className="w-4 h-4" />
                   {authLoading ? t(lang, 'signingIn') : t(lang, 'signInGoogle')}
                 </motion.button>
+
+                <button
+                  type="button"
+                  disabled={
+                    authLoading || !isPreAuthDobValid || !agreeTerms || !agreePrivacy || !agreeSecurity
+                  }
+                  onClick={() => void handleGoogleRedirectSignIn()}
+                  className="w-full min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-[#2b2c33] bg-slate-50/70 dark:bg-[#191a1f]/75 hover:bg-slate-100 dark:hover:bg-[#22232b] disabled:opacity-45 disabled:cursor-not-allowed text-slate-700 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0] text-xs font-semibold transition-colors flex items-center justify-center gap-2"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[#3f6212] dark:text-[#d2f885]" />
+                  <span>{t(lang, 'redirectLoginBtn')}</span>
+                </button>
 
                 {(!agreeTerms || !agreePrivacy || !agreeSecurity) && (
                   <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 text-center sm:text-left">
@@ -2723,13 +3058,13 @@ export default function App() {
                     unlockAudioNow();
                     setGuestBluetoothOpen(true);
                   }}
-                  className="w-full min-h-[44px] px-6 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-sm font-medium transition-colors flex items-center justify-center gap-2"
+                  className="w-full min-h-[44px] px-6 rounded-xl border border-slate-200 dark:border-[#2b2c33] hover:bg-slate-100 dark:hover:bg-[#1e1f26] text-slate-700 dark:text-[#f4f2f0] text-sm font-medium transition-colors flex items-center justify-center gap-2"
                 >
-                  <Bluetooth className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <Bluetooth className="w-4 h-4 text-[#3f6212] dark:text-[#d2f885]" />
                   {t(lang, 'tryBluetoothNow')}
                 </motion.button>
 
-                <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-[11px] font-semibold text-[#3f6212] dark:text-[#d2f885]">
                   {(
                     [
                       { id: 'privacy' as const, label: t(lang, 'privacyPolicyTitle') },
@@ -2752,44 +3087,44 @@ export default function App() {
             </div>
 
             {/* Right Channel Overview Column */}
-            <div className="md:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col justify-between divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="md:col-span-5 bg-white/85 dark:bg-[#15161b]/82 backdrop-blur-2xl border border-slate-200/85 dark:border-[#2b2c33] rounded-3xl p-5 sm:p-6 flex flex-col justify-between divide-y divide-slate-100 dark:divide-[#24252c] shadow-xl shadow-black/5 dark:shadow-black/45">
               <div className="pb-5 flex items-start gap-4">
-                <div className="w-10 h-10 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-[#3f6212]/10 dark:bg-[#30332a] text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
                   <Mail className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
                     {t(lang, 'cardGmailTitle')}
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
                     {t(lang, 'cardGmailDesc')}
                   </p>
                 </div>
               </div>
 
               <div className="py-5 flex items-start gap-4">
-                <div className="w-10 h-10 rounded-xl bg-emerald-600/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-600/10 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
                     {t(lang, 'cardCodeTitle')}
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
                     {t(lang, 'cardCodeDesc')}
                   </p>
                 </div>
               </div>
 
               <div className="pt-5 flex items-start gap-4">
-                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#1e1f26] text-slate-700 dark:text-[#f4f2f0] flex items-center justify-center shrink-0">
                   <Bluetooth className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
                     {t(lang, 'cardBtTitle')}
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
                     {t(lang, 'cardBtDesc')}
                   </p>
                 </div>
@@ -2802,7 +3137,7 @@ export default function App() {
     }
   } else {
     appBody = (
-    <div className="relative h-[100dvh] w-full overflow-hidden flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="relative h-[100dvh] w-full overflow-hidden flex bg-[#f3f4f0] dark:bg-[#0c0d10] text-slate-900 dark:text-[#f4f2f0]">
       {/* Floating Incoming Message Notification Banner (plays with tone) */}
       <AnimatePresence>
         {incomingBanner && (
@@ -2851,26 +3186,201 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* LEFT SIDEBAR: Conversation List & Channel Filters */}
-      <aside
-        className={`${
-          isMobileDetailActive ? 'hidden md:flex' : 'flex'
-        } w-full md:w-[300px] lg:w-[340px] xl:w-[368px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 h-full min-h-0 overflow-hidden`}
+      {/* COLUMN 1: DESKTOP AFTERGLOW VERTICAL NAVIGATION RAIL */}
+      <nav
+        aria-label="Primary Navigation"
+        className="hidden md:flex w-[74px] shrink-0 flex-col items-center justify-between py-4 px-2 border-r border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#111216]/90 backdrop-blur-xl h-full z-20"
       >
-        {/* Sidebar Header */}
-        <div className="px-2.5 sm:px-4 py-2.5 sm:py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex flex-col items-center gap-3 w-full">
           <button
             type="button"
             onClick={() => {
               setActiveChatId(null);
               setWorkspaceView('hub');
             }}
-            className="text-left shrink-0"
+            title="LoopLy Home"
+            aria-label="LoopLy Home"
+            className="w-11 h-11 rounded-2xl flex items-center justify-center hover:scale-105 transition-transform"
           >
-            <LoopLyLogo variant="compact" />
+            <LoopLyLogo variant="compact" className="[&>span:last-child]:hidden" />
           </button>
 
-          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          <div className="w-8 h-px bg-slate-200 dark:bg-[#24252c] my-0.5" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setWorkspaceView(activeChatId ? 'chat' : 'hub');
+            }}
+            title={t(lang, 'messagesHeading')}
+            aria-label={t(lang, 'messagesHeading')}
+            className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-colors ${
+              workspaceView === 'hub' || workspaceView === 'chat'
+                ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                : 'text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+            }`}
+          >
+            <MessageSquare className="w-5 h-5" />
+            {unreadChats.length > 0 && (
+              <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-amber-400 animate-pulse ring-2 ring-white dark:ring-[#111216]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudioNow();
+              setConnectModalTab('search');
+              setConnectModalOpen(true);
+            }}
+            title={t(lang, 'contactsNavLabel')}
+            aria-label={t(lang, 'contactsNavLabel')}
+            className="w-11 h-11 rounded-2xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0] transition-colors"
+          >
+            <UserPlus className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfileModalTab('settings');
+              setProfileModalOpen(true);
+            }}
+            title={t(lang, 'callsNavLabel')}
+            aria-label={t(lang, 'callsNavLabel')}
+            className="w-11 h-11 rounded-2xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0] transition-colors"
+          >
+            <History className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudioNow();
+              setActiveChatId(null);
+              setBtInitialMode('bluetooth');
+              setWorkspaceView('bluetooth');
+            }}
+            title="Bluetooth & Nearby"
+            aria-label="Bluetooth & Nearby"
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-colors ${
+              workspaceView === 'bluetooth'
+                ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                : 'text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+            }`}
+          >
+            <Bluetooth className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudioNow();
+              setActiveChatId(null);
+              setWorkspaceView('gemini');
+            }}
+            title={t(lang, 'geminiAssistantTitle')}
+            aria-label={t(lang, 'geminiAssistantTitle')}
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-colors ${
+              workspaceView === 'gemini'
+                ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                : 'text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+            }`}
+          >
+            <Sparkles className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="flex flex-col items-center gap-2.5 w-full">
+          <button
+            type="button"
+            onClick={cycleThemeMode}
+            title={`${t(lang, 'themeLabel')}: ${t(lang, themeMode === 'dark' ? 'darkMode' : 'lightMode')}`}
+            aria-label="Switch theme"
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] transition-colors"
+          >
+            {themeMode === 'dark' ? (
+              <Moon className="w-4 h-4 text-[var(--looply-accent-text)]" />
+            ) : (
+              <Sun className="w-4 h-4 text-amber-500" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfileModalTab('profile');
+              setProfileModalOpen(true);
+            }}
+            title={t(lang, 'settingsTab')}
+            aria-label="Settings"
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0] transition-colors"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfileModalTab('profile');
+              setProfileModalOpen(true);
+            }}
+            title={publicProfile.displayName}
+            aria-label={publicProfile.displayName}
+            className="rounded-full p-0.5 hover:ring-2 hover:ring-[var(--looply-accent-border)] transition-all"
+          >
+            <UserAvatar
+              name={publicProfile.displayName}
+              photoUrl={publicProfile.photoUrl}
+              size="sm"
+              isOnline={publicProfile.showOnlineStatus !== false}
+              ringColorClass="ring-white dark:ring-[#111216]"
+            />
+          </button>
+        </div>
+      </nav>
+
+      {/* COLUMN 2: CONVERSATION SIDEBAR */}
+      <aside
+        className={`${
+          isMobileDetailActive ? 'hidden md:flex' : 'flex'
+        } w-full md:w-[308px] lg:w-[336px] xl:w-[348px] shrink-0 flex-col border-r border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#15161b]/85 backdrop-blur-xl h-full min-h-0 overflow-hidden`}
+      >
+        {/* Sidebar Header */}
+        <div className="px-3 sm:px-4 py-3 border-b border-slate-200/80 dark:border-[#24252c] flex items-center justify-between gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveChatId(null);
+              setWorkspaceView('hub');
+            }}
+            className="text-left shrink-0 flex items-center gap-2"
+          >
+            <span className="md:hidden">
+              <LoopLyLogo
+                variant="compact"
+                wordmarkDotClassName="inline-block w-[0.9em] h-[0.9em] mx-[0.025em] translate-y-[0.03em] shrink-0"
+              />
+            </span>
+            <span className="hidden md:inline font-display text-xl font-bold tracking-tight text-slate-900 dark:text-[#f4f2f0]">
+              {t(lang, 'messagesHeading')}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudioNow();
+                setConnectModalTab('search');
+                setConnectModalOpen(true);
+              }}
+              title={t(lang, 'newChat')}
+              aria-label={t(lang, 'newChat')}
+              className="hidden md:flex min-h-[34px] min-w-[34px] items-center justify-center rounded-xl bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border border-[var(--looply-accent-border)] hover:opacity-90 transition-opacity"
+            >
+              <MessageSquarePlus className="w-4 h-4" />
+            </button>
             {/* Workable Interactive Notification Center Bell */}
             <div ref={notifContainerRef} className="relative">
               <button
@@ -2882,10 +3392,10 @@ export default function App() {
                 title={t(lang, 'notificationsTitle')}
                 aria-label={t(lang, 'notificationsTitle')}
                 aria-expanded={notifOpen}
-                className={`relative min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors ${
+                className={`relative min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors ${
                   notifOpen
-                    ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900'
+                    ? 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)]'
+                    : 'text-slate-600 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26]'
                 }`}
               >
                 {unreadChats.length > 0 || notifPermission === 'granted' ? (
@@ -3051,24 +3561,17 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}
-              className="min-h-[38px] px-2.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 whitespace-nowrap transition-colors"
-            >
-              {lang === 'en' ? 'বাংলা' : 'EN'}
-            </button>
-            <button
-              type="button"
               onClick={cycleThemeMode}
               title={`${t(lang, 'themeLabel')}: ${t(lang, themeMode === 'dark' ? 'darkMode' : 'lightMode')}`}
               aria-label="Switch theme"
               className="min-h-[38px] px-2 flex items-center justify-center gap-1 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors shrink-0"
             >
-              {themeMode === 'dark' ? (
-                <Moon className="w-4 h-4 shrink-0" />
+                {themeMode === 'dark' ? (
+                <Moon className="w-4 h-4 shrink-0 text-[#d2f885]" />
               ) : (
                 <Sun className="w-4 h-4 text-amber-500 shrink-0" />
               )}
-              <span className="hidden sm:inline">
+              <span className="hidden sm:inline md:hidden">
                 {t(lang, themeMode === 'dark' ? 'darkMode' : 'lightMode')}
               </span>
             </button>
@@ -3078,7 +3581,7 @@ export default function App() {
                 onClick={() => setAppLocked(true)}
                 title={t(lang, 'appLockNowBtn')}
                 aria-label={t(lang, 'appLockNowBtn')}
-                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-[#3f6212] dark:text-[#d2f885] hover:bg-[#3f6212]/10 dark:hover:bg-[#30332a] transition-colors"
               >
                 <Lock className="w-4 h-4" />
               </button>
@@ -3090,7 +3593,7 @@ export default function App() {
                 setProfileModalOpen(true);
               }}
               aria-label="Settings"
-              className="md:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors"
+              className="md:hidden min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-600 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] transition-colors"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -3109,37 +3612,38 @@ export default function App() {
         )}
 
         {/* Search & Channel Filter */}
-        <div className="p-3 space-y-2.5 border-b border-slate-100 dark:border-slate-900 shrink-0">
+        <div className="p-3 space-y-2.5 border-b border-slate-100 dark:border-[#24252c] shrink-0">
           <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+            <Search className="w-4 h-4 text-slate-400 dark:text-[#777780] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t(lang, 'searchPlaceholder')}
-              className="w-full min-h-[40px] pl-9 pr-9 rounded-xl bg-slate-100 dark:bg-slate-900 border border-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full min-h-[40px] pl-9 pr-9 rounded-xl bg-slate-100/90 dark:bg-[#111216] border border-transparent dark:border-[#2b2c33] text-sm text-slate-900 dark:text-[#f4f2f0] placeholder:text-slate-500 dark:placeholder:text-[#777780] focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center justify-center"
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-[#f4f2f0] hover:bg-slate-200/70 dark:hover:bg-[#1e1f26] flex items-center justify-center"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
           {searchQuery.trim().length > 0 && Array.from(searchQuery.trim()).length < 3 && (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad] px-1">
               {t(lang, 'searchMinCharsHint')}
             </p>
           )}
 
-          <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-transparent rounded-xl">
+          <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100/90 dark:bg-[#111216] border border-slate-200/60 dark:border-[#24252c] rounded-xl">
             {(
               [
                 { id: 'all', label: t(lang, 'allChats') },
+                { id: 'unread', label: t(lang, 'unreadFilterLabel') },
                 { id: 'gmail', label: t(lang, 'gmailTab') },
                 { id: 'nearby', label: 'BT/Code' },
               ] as const
@@ -3148,10 +3652,10 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setFilterTab(tab.id)}
-                className={`py-1.5 px-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate ${
+                className={`py-1.5 px-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate ${
                   filterTab === tab.id
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    ? 'bg-white dark:bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] shadow-xs'
+                    : 'text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
                 }`}
               >
                 {tab.label}
@@ -3160,8 +3664,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Cool Top Quick-Access Strip for BT / QR & Gemini AI */}
-        <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-900 grid grid-cols-2 gap-2 shrink-0 bg-slate-50/70 dark:bg-slate-900/35">
+        {/* Quick-Access Strip for BT / QR & Gemini AI */}
+        <div className="px-3 py-2 border-b border-slate-100 dark:border-[#24252c] grid grid-cols-2 gap-2 shrink-0 bg-slate-50/70 dark:bg-[#111216]/60">
           <button
             type="button"
             onClick={() => {
@@ -3172,15 +3676,15 @@ export default function App() {
             }}
             className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-xl border text-left transition-all active:scale-[0.98] ${
               workspaceView === 'bluetooth'
-                ? 'bg-blue-600 border-blue-600 text-white shadow-sm shadow-blue-600/20'
-                : 'bg-gradient-to-br from-blue-50/95 to-indigo-50/85 dark:from-blue-950/45 dark:to-indigo-950/35 border-blue-200/80 dark:border-blue-800/60 text-slate-900 dark:text-white hover:border-blue-400'
+                ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                : 'bg-white/90 dark:bg-[#191a1f]/80 border-slate-200/80 dark:border-[#2b2c33] text-slate-900 dark:text-[#f4f2f0] hover:border-[var(--looply-accent-border)]'
             }`}
           >
             <span
               className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${
                 workspaceView === 'bluetooth'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-blue-600 text-white shadow-xs'
+                  ? 'bg-white/20 text-current'
+                  : 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)]'
               }`}
             >
               <Bluetooth className="w-4 h-4" />
@@ -3190,8 +3694,8 @@ export default function App() {
               <span
                 className={`block text-[10px] leading-tight truncate mt-0.5 ${
                   workspaceView === 'bluetooth'
-                    ? 'text-blue-100'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'opacity-80'
+                    : 'text-slate-500 dark:text-[#a6a4ad]'
                 }`}
               >
                 {lang === 'bn' ? 'অফলাইন ও স্ক্যান' : 'Nearby & Scan'}
@@ -3208,15 +3712,15 @@ export default function App() {
             }}
             className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-xl border text-left transition-all active:scale-[0.98] ${
               workspaceView === 'gemini'
-                ? 'bg-gradient-to-r from-indigo-600 to-violet-600 border-indigo-600 text-white shadow-sm shadow-indigo-600/20'
-                : 'bg-gradient-to-br from-violet-50/95 to-sky-50/85 dark:from-violet-950/45 dark:to-sky-950/35 border-violet-200/80 dark:border-violet-800/60 text-slate-900 dark:text-white hover:border-violet-400'
+                ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                : 'bg-white/90 dark:bg-[#191a1f]/80 border-slate-200/80 dark:border-[#2b2c33] text-slate-900 dark:text-[#f4f2f0] hover:border-[var(--looply-accent-border)]'
             }`}
           >
             <span
               className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${
                 workspaceView === 'gemini'
                   ? 'bg-white/20'
-                  : 'bg-white dark:bg-slate-900 border border-violet-100 dark:border-violet-800/50 shadow-xs'
+                  : 'bg-slate-100 dark:bg-[#111216] border border-slate-200/80 dark:border-[#2b2c33]'
               }`}
             >
               <GeminiLogo variant="icon" size={18} />
@@ -3228,8 +3732,8 @@ export default function App() {
               <span
                 className={`block text-[10px] leading-tight truncate mt-0.5 ${
                   workspaceView === 'gemini'
-                    ? 'text-indigo-100'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'opacity-80'
+                    : 'text-slate-500 dark:text-[#a6a4ad]'
                 }`}
               >
                 {lang === 'bn' ? 'স্মার্ট সহায়ক' : 'Smart Chat'}
@@ -3282,7 +3786,7 @@ export default function App() {
                         className="w-full h-full rounded-full object-cover border border-white/75 dark:border-slate-800/80 ring-1 ring-slate-900/5"
                       />
                     ) : (
-                      <div className="w-full h-full rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-sm border border-white/75 dark:border-slate-800/80">
+                      <div className="w-full h-full rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center font-bold text-sm border border-white/75 dark:border-slate-800/80">
                         {publicProfile.displayName.slice(0, 1).toUpperCase()}
                       </div>
                     )}
@@ -3295,7 +3799,7 @@ export default function App() {
                     type="button"
                     onClick={() => setStatusCreateOpen(true)}
                     aria-label={t(lang, 'addStatus')}
-                    className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center ring-2 ring-white dark:ring-slate-950 hover:bg-blue-700"
+                    className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] flex items-center justify-center ring-2 ring-white dark:ring-slate-950"
                   >
                     <Plus className="w-3 h-3" />
                   </button>
@@ -3416,18 +3920,18 @@ export default function App() {
                 return (
                   <div
                     key={chat.id}
-                    className={`group relative w-full min-h-[64px] px-2 py-1.5 rounded-xl flex items-center gap-1.5 transition-colors ${
+                    className={`group relative w-full min-h-[64px] px-2 py-1.5 rounded-xl flex items-center gap-1.5 transition-colors border ${
                       isSelected
-                        ? 'bg-slate-100 dark:bg-slate-900'
+                        ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)]'
                         : isPinned
-                        ? 'bg-blue-50/70 dark:bg-blue-950/25 hover:bg-blue-50 dark:hover:bg-blue-950/40'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
+                        ? 'bg-slate-50/90 dark:bg-[#191a1f]/70 border-slate-200/60 dark:border-[#24252c] hover:bg-slate-100/70 dark:hover:bg-[#1e1f26]'
+                        : 'border-transparent hover:bg-slate-100/70 dark:hover:bg-[#191a1f]/70'
                     }`}
                   >
                     <button
                       type="button"
                       onClick={() => openChat(chat.id)}
-                      className="flex-1 min-w-0 px-1 py-1 rounded-lg text-left flex items-center gap-3 active:scale-[0.99] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                      className="flex-1 min-w-0 px-1 py-1 rounded-lg text-left flex items-center gap-3 active:scale-[0.99] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)]"
                     >
                       <UserAvatar
                         name={name}
@@ -3436,15 +3940,15 @@ export default function App() {
                         isOnline={showPres ? online : undefined}
                         hasUnread={hasUnread}
                         presenceTitle={presenceText}
-                        ringColorClass="ring-white dark:ring-slate-950"
+                        ringColorClass="ring-white dark:ring-[#15161b]"
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <span
                             className={`text-sm truncate ${
                               hasUnread
-                                ? 'font-bold text-slate-950 dark:text-white'
-                                : 'font-semibold text-slate-900 dark:text-slate-100'
+                                ? 'font-bold text-slate-950 dark:text-[#f4f2f0]'
+                                : 'font-semibold text-slate-900 dark:text-[#f4f2f0]'
                             }`}
                           >
                             {name}
@@ -3459,7 +3963,7 @@ export default function App() {
                                 aria-label="New unread message"
                               />
                             )}
-                            <span className="text-[11px] text-slate-400 font-mono-tabular">
+                            <span className="text-[11px] text-slate-400 dark:text-[#777780] font-mono-tabular">
                               {formatTime(chat.lastMessageAt)}
                             </span>
                           </div>
@@ -3467,13 +3971,13 @@ export default function App() {
                         <div
                           className={`flex items-center gap-1.5 text-xs truncate mt-0.5 ${
                             hasUnread
-                              ? 'text-slate-800 dark:text-slate-200 font-medium'
-                              : 'text-slate-500 dark:text-slate-400'
+                              ? 'text-slate-800 dark:text-[#f4f2f0] font-medium'
+                              : 'text-slate-500 dark:text-[#a6a4ad]'
                           }`}
                         >
                           <span
                             className={`shrink-0 font-medium ${
-                              online ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                              online ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-[#777780]'
                             }`}
                           >
                             {presenceText}
@@ -3493,10 +3997,10 @@ export default function App() {
                       aria-label={isPinned ? t(lang, 'unpinChat') : t(lang, 'pinChat')}
                       aria-pressed={isPinned}
                       title={isPinned ? t(lang, 'unpinChat') : t(lang, 'pinChat')}
-                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg shrink-0 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg shrink-0 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)] ${
                         isPinned
-                          ? 'text-blue-600 dark:text-blue-400 bg-blue-600/10 hover:bg-blue-600/15 opacity-100'
-                          : 'text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                          ? 'text-[var(--looply-accent-text)] bg-[var(--looply-accent-soft)] hover:opacity-90 opacity-100'
+                          : 'text-slate-400 hover:text-[var(--looply-accent-text)] hover:bg-slate-200/70 dark:hover:bg-[#1e1f26] opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                       }`}
                     >
                       <Pin
@@ -3617,49 +4121,54 @@ export default function App() {
           )}
         </div>
 
-        {/* Bottom Profile Bar (Desktop) */}
-        <div className="hidden md:flex p-3 border-t border-slate-200 dark:border-slate-800 items-center justify-between gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setProfileModalTab('profile');
-              setProfileModalOpen(true);
-            }}
-            className="flex-1 min-w-0 flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-900 text-left transition-colors"
-          >
-            <UserAvatar
-              name={publicProfile.displayName}
-              photoUrl={publicProfile.photoUrl}
-              size="sm"
-              isOnline={publicProfile.showOnlineStatus !== false}
-              ringColorClass="ring-white dark:ring-slate-950"
-            />
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {publicProfile.displayName}
+        {/* Bottom Profile Bar (Desktop) & Good Conversations Footer */}
+        <div className="hidden md:flex flex-col border-t border-slate-200/80 dark:border-[#24252c] shrink-0">
+          <div className="px-3 py-2 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setProfileModalTab('profile');
+                setProfileModalOpen(true);
+              }}
+              className="flex-1 min-w-0 flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#1e1f26] text-left transition-colors"
+            >
+              <UserAvatar
+                name={publicProfile.displayName}
+                photoUrl={publicProfile.photoUrl}
+                size="sm"
+                isOnline={publicProfile.showOnlineStatus !== false}
+                ringColorClass="ring-white dark:ring-[#15161b]"
+              />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0] truncate">
+                  {publicProfile.displayName}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-[#a6a4ad] truncate">
+                  {publicProfile.bio?.trim()
+                    ? publicProfile.bio
+                    : privateInfo.email}
+                </div>
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {publicProfile.bio?.trim()
-                  ? publicProfile.bio
-                  : privateInfo.email}
-              </div>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setProfileModalTab('profile');
-              setProfileModalOpen(true);
-            }}
-            aria-label="Settings"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-900 shrink-0"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setProfileModalTab('profile');
+                setProfileModalOpen(true);
+              }}
+              aria-label="Settings"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0] shrink-0 transition-colors"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="px-4 pb-2 text-[11px] font-medium text-slate-400 dark:text-[#777780] tracking-wide">
+            {t(lang, 'goodConversationsNote')}
+          </div>
         </div>
 
-        {/* Bottom Action Dock: Keep Chats & New Chat on Left Side when floating badge exists */}
-        <div className="shrink-0 bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 chat-dock-container">
+        {/* Bottom Action Dock (Mobile): Keep Chats & New Chat on Left Side when floating badge exists */}
+        <div className="md:hidden shrink-0 bg-white/90 dark:bg-[#15161b]/95 backdrop-blur-xl border-t border-slate-200/80 dark:border-[#24252c] chat-dock-container">
           <nav
             className={`h-14 sm:h-16 ${
               hasNetlifyBadge ? 'w-[54%] md:w-full' : 'w-full'
@@ -3670,8 +4179,8 @@ export default function App() {
               onClick={() => setWorkspaceView('hub')}
               className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 workspaceView === 'hub'
-                  ? 'text-blue-600 dark:text-blue-400'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  ? 'text-[#3f6212] dark:text-[#d2f885]'
+                  : 'text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
               }`}
             >
               <MessageSquarePlus className="w-5 h-5" />
@@ -3684,7 +4193,7 @@ export default function App() {
                 setConnectModalTab('search');
                 setConnectModalOpen(true);
               }}
-              className="h-full flex flex-col items-center justify-center gap-0.5 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+              className="h-full flex flex-col items-center justify-center gap-0.5 text-slate-600 dark:text-[#a6a4ad] hover:text-[#3f6212] dark:hover:text-[#d2f885] transition-colors"
             >
               <UserPlus className="w-5 h-5" />
               <span className="text-[10px] font-medium whitespace-nowrap">{t(lang, 'newChat')}</span>
@@ -3693,11 +4202,11 @@ export default function App() {
         </div>
       </aside>
 
-      {/* MAIN VIEWPORT */}
+      {/* COLUMN 3: MAIN VIEWPORT */}
       <main
         className={`${
           isMobileDetailActive ? 'flex' : 'hidden md:flex'
-        } flex-1 min-w-0 min-h-0 flex-col h-full bg-slate-50 dark:bg-slate-950 overflow-hidden`}
+        } flex-1 min-w-0 min-h-0 flex-col h-full bg-[#f3f4f0] dark:bg-[#0c0d10] overflow-hidden`}
       >
         <AnimatePresence mode="wait">
         {workspaceView === 'bluetooth' ? (
@@ -3759,7 +4268,7 @@ export default function App() {
               const file = e.dataTransfer.files?.[0];
               if (file) void handleAttachmentPicked(file);
             }}
-            className="relative flex-1 min-h-0 min-w-0 flex flex-col h-full bg-white dark:bg-slate-950 overflow-hidden"
+            className="relative flex-1 min-h-0 min-w-0 flex flex-col h-full bg-[#f3f4f0] dark:bg-[#0c0d10] overflow-hidden"
           >
             {/* Drag & Drop File Overlay */}
             <AnimatePresence>
@@ -3769,17 +4278,17 @@ export default function App() {
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.14 }}
-                  className="absolute inset-0 z-30 bg-blue-600/15 border-2 border-dashed border-blue-600 rounded-2xl m-3 flex flex-col items-center justify-center gap-2 pointer-events-none"
+                  className="absolute inset-0 z-30 bg-[#3f6212]/15 dark:bg-[#d2f885]/12 border-2 border-dashed border-[#3f6212] dark:border-[#d2f885] rounded-2xl m-3 flex flex-col items-center justify-center gap-2 pointer-events-none"
                 >
-                  <Upload className="w-8 h-8 text-blue-600 dark:text-blue-400" />
-                  <p className="text-sm font-semibold text-blue-700 dark:text-blue-300">
+                  <Upload className="w-8 h-8 text-[#3f6212] dark:text-[#d2f885]" />
+                  <p className="text-sm font-semibold text-[#3f6212] dark:text-[#d2f885]">
                     {t(lang, 'dropHere')}
                   </p>
                 </motion.div>
               )}
             </AnimatePresence>
 
-            {/* Active Chat Header (Blinking Online Ring + Voice/Video Call + Peer Profile) */}
+            {/* Active Chat Header (Blinking Online Ring + Voice/Video Call + In-Chat Search + Details Drawer) */}
             {(() => {
               const activePeer = getChatPeerProfile(activeChat);
               const activePeerUid = activeChat.participantIds.find((id) => id !== publicProfile.uid);
@@ -3791,7 +4300,7 @@ export default function App() {
               const activePresenceText = formatPresenceLabel(activePeer, lang, nowTick, true);
               const canCallPeer = activeChat.participantIds.length >= 2 && !isActivePeerBlocked;
               return (
-                <header className="px-2.5 sm:px-6 py-2.5 sm:py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
+                <header className="px-2.5 sm:px-6 py-2.5 sm:py-3 border-b border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#15161b]/88 backdrop-blur-xl flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
                   <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
                     <button
                       type="button"
@@ -3800,7 +4309,7 @@ export default function App() {
                         setWorkspaceView('hub');
                       }}
                       aria-label={t(lang, 'backBtn')}
-                      className="min-h-[38px] min-w-[38px] sm:min-h-[40px] px-2 sm:px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold shrink-0 transition-colors"
+                      className="min-h-[38px] min-w-[38px] sm:min-h-[40px] px-2 sm:px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-transparent dark:border-[#2b2c33] hover:bg-slate-200 dark:hover:bg-[#22232b] text-slate-700 dark:text-[#f4f2f0] text-xs font-semibold shrink-0 transition-colors"
                     >
                       <ArrowLeft className="w-4 h-4 shrink-0" />
                       <span className="hidden sm:inline">{t(lang, 'backBtn')}</span>
@@ -3902,6 +4411,25 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInChatSearchOpen((prev) => {
+                          if (prev) setInChatSearchQuery('');
+                          return !prev;
+                        });
+                      }}
+                      title={t(lang, 'inChatSearchBtn')}
+                      aria-label={t(lang, 'inChatSearchBtn')}
+                      className={`min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl border flex items-center justify-center transition-colors ${
+                        inChatSearchOpen
+                          ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)] text-[var(--looply-accent-text)]'
+                          : 'bg-slate-100/80 dark:bg-[#191a1f] border-transparent dark:border-[#2b2c33] text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                      }`}
+                    >
+                      <Search className="w-4 h-4 shrink-0" />
+                    </button>
+
                     {canCallPeer && (
                       <>
                         <motion.button
@@ -3910,10 +4438,10 @@ export default function App() {
                           onClick={() => handleStartCall(activeChat, 'audio')}
                           title={t(lang, 'voiceCall')}
                           aria-label={t(lang, 'voiceCall')}
-                          className="min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/70 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-400 flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors"
+                          className="min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-2.5 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] hover:opacity-90 text-[var(--looply-accent-text)] flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-opacity"
                         >
                           <Phone className="w-4 h-4 shrink-0" />
-                          <span className="hidden xl:inline">{t(lang, 'voiceCall')}</span>
+                          <span className="hidden 2xl:inline">{t(lang, 'voiceCall')}</span>
                         </motion.button>
                         <motion.button
                           type="button"
@@ -3921,13 +4449,27 @@ export default function App() {
                           onClick={() => handleStartCall(activeChat, 'video')}
                           title={t(lang, 'videoCall')}
                           aria-label={t(lang, 'videoCall')}
-                          className="min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/70 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-400 flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors"
+                          className="min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] hover:bg-slate-200 dark:hover:bg-[#24262f] text-slate-800 dark:text-[#f4f2f0] flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors"
                         >
                           <Video className="w-4 h-4 shrink-0" />
-                          <span className="hidden xl:inline">{t(lang, 'videoCall')}</span>
+                          <span className="hidden 2xl:inline">{t(lang, 'videoCall')}</span>
                         </motion.button>
                       </>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => setDesktopDetailsOpen((v) => !v)}
+                      title={t(lang, 'detailsPanelTitle')}
+                      aria-label={t(lang, 'detailsPanelTitle')}
+                      className={`hidden xl:flex min-h-[40px] min-w-[40px] rounded-xl border items-center justify-center transition-colors ${
+                        desktopDetailsOpen
+                          ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)] text-[var(--looply-accent-text)]'
+                          : 'bg-slate-100/80 dark:bg-[#191a1f] border-transparent dark:border-[#2b2c33] text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                      }`}
+                    >
+                      <PanelRight className="w-4 h-4 shrink-0" />
+                    </button>
 
                     {activeChat.inviteCode && activeChat.participantIds.length === 1 && (
                       <>
@@ -3958,7 +4500,7 @@ export default function App() {
                             }}
                             title={t(lang, 'notifyViaEmail')}
                             aria-label={t(lang, 'notifyViaEmail')}
-                            className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-xs font-medium text-blue-700 dark:text-blue-300 flex items-center gap-1.5 whitespace-nowrap"
+                            className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl border border-[var(--looply-accent-border)] bg-[var(--looply-accent-soft)] hover:opacity-90 text-xs font-medium text-[var(--looply-accent-text)] flex items-center gap-1.5 whitespace-nowrap"
                           >
                             <Mail className="w-3.5 h-3.5 shrink-0" />
                             <span className="hidden sm:inline">{t(lang, 'notifyViaEmail')}</span>
@@ -3967,11 +4509,11 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => copyChatInviteLink(activeChat)}
-                          className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                          className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl border border-slate-200 dark:border-[#2b2c33] hover:bg-slate-50 dark:hover:bg-[#1e1f26] text-xs font-medium text-slate-700 dark:text-[#f4f2f0] flex items-center gap-1 whitespace-nowrap"
                         >
                           {copiedInviteId === activeChat.id ? (
                             <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                               <span className="hidden sm:inline">{t(lang, 'copied')}</span>
                             </>
                           ) : (
@@ -3985,7 +4527,7 @@ export default function App() {
                           type="button"
                           onClick={() => shareChatInvite(activeChat)}
                           aria-label="Share invite link"
-                          className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
+                          className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                         >
                           <Share2 className="w-3.5 h-3.5 shrink-0" />
                           <span className="hidden sm:inline">Share Link</span>
@@ -3997,10 +4539,57 @@ export default function App() {
               );
             })()}
 
+            {/* Collapsible In-Chat Search Bar */}
+            <AnimatePresence>
+              {inChatSearchOpen && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.14 }}
+                  className="overflow-hidden border-b border-slate-200/80 dark:border-[#24252c] bg-white/80 dark:bg-[#15161b]/85 backdrop-blur-xl shrink-0"
+                >
+                  <div className="px-4 sm:px-6 py-2 flex items-center gap-2">
+                    <Search className="w-4 h-4 text-slate-400 dark:text-[#777780] shrink-0" />
+                    <input
+                      type="text"
+                      value={inChatSearchQuery}
+                      onChange={(e) => setInChatSearchQuery(e.target.value)}
+                      placeholder={t(lang, 'inChatSearchBtn') + '...'}
+                      autoFocus
+                      className="flex-1 min-h-[34px] px-2 bg-transparent text-xs text-slate-900 dark:text-[#f4f2f0] placeholder:text-slate-400 dark:placeholder:text-[#777780] focus:outline-none"
+                    />
+                    {inChatSearchQuery.trim() && (
+                      <span className="text-[11px] font-mono-tabular text-[#3f6212] dark:text-[#d2f885] shrink-0">
+                        {
+                          renderedMessages.filter((m) =>
+                            `${m.text || ''} ${m.attachmentName || ''}`
+                              .toLowerCase()
+                              .includes(inChatSearchQuery.trim().toLowerCase())
+                          ).length
+                        }
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInChatSearchQuery('');
+                        setInChatSearchOpen(false);
+                      }}
+                      aria-label="Close search"
+                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1e1f26]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             {/* Pending Gmail Auto-Delivery Info Strip */}
             {activeChat.channel === 'gmail' && activeChat.participantIds.length === 1 && (
-              <div className="px-4 sm:px-6 py-2 bg-blue-50/90 dark:bg-blue-950/30 border-b border-blue-100 dark:border-blue-900/50 text-xs text-blue-800 dark:text-blue-200 flex items-center gap-2 shrink-0">
-                <Mail className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <div className="px-4 sm:px-6 py-2 bg-lime-50/90 dark:bg-[#30332a]/60 border-b border-lime-200/70 dark:border-[#d2f885]/20 text-xs text-[#3f6212] dark:text-[#d2f885] flex items-center gap-2 shrink-0">
+                <Mail className="w-3.5 h-3.5 shrink-0" />
                 <span className="leading-snug">{t(lang, 'pendingAutoDeliverNote')}</span>
               </div>
             )}
@@ -4010,37 +4599,54 @@ export default function App() {
               <div
                 ref={setFeedScrollNode}
                 onScroll={handleFeedScroll}
-                className="flex-1 overflow-y-auto px-4 sm:px-6 pr-14 sm:pr-16 py-5 space-y-3 bg-slate-50/50 dark:bg-slate-950"
+                className="flex-1 overflow-y-auto pl-3.5 pr-2.5 sm:pl-6 sm:pr-3.5 pt-5 pb-14 space-y-3 bg-[#f3f4f0]/65 dark:bg-[#0c0d10]"
               >
-                {renderedMessages.length === 0 ? (
+                {(() => {
+                  const qChat = inChatSearchQuery.trim().toLowerCase();
+                  const visibleFeedMessages = qChat
+                    ? renderedMessages.filter((m) =>
+                        `${m.text || ''} ${m.attachmentName || ''}`.toLowerCase().includes(qChat)
+                      )
+                    : renderedMessages;
+                  if (visibleFeedMessages.length === 0) {
+                    return (
                   <div className="h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto space-y-4">
-                    <p className="text-sm text-slate-500 dark:text-slate-400">
-                      Start chatting with {getChatDisplayName(activeChat)}.
-                      {activeChat.channel === 'gmail' && activeChat.participantIds.length === 1
-                        ? ` ${t(lang, 'pendingAutoDeliverNote')}`
-                        : activeChat.participantIds.length === 1 && activeChat.inviteCode
-                        ? ` Share invite code ${activeChat.inviteCode} so they can join directly.`
-                        : ''}
+                    <p className="text-sm text-slate-500 dark:text-[#a6a4ad]">
+                      {qChat
+                        ? t(lang, 'noPeopleFound')
+                        : `Start chatting with ${getChatDisplayName(activeChat)}.${
+                            activeChat.channel === 'gmail' && activeChat.participantIds.length === 1
+                              ? ` ${t(lang, 'pendingAutoDeliverNote')}`
+                              : activeChat.participantIds.length === 1 && activeChat.inviteCode
+                              ? ` Share invite code ${activeChat.inviteCode} so they can join directly.`
+                              : ''
+                          }`}
                     </p>
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {['Hello! 👋', 'Kemon acho?', 'Free to talk?'].map((quick) => (
-                        <button
-                          key={quick}
-                          type="button"
-                          onClick={() => handleSendMessage(undefined, quick)}
-                          className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
-                        >
-                          {quick}
-                        </button>
-                      ))}
-                    </div>
+                    {!qChat && (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {['Hello! 👋', 'Kemon acho?', 'Free to talk?'].map((quick) => (
+                          <button
+                            key={quick}
+                            type="button"
+                            onClick={() => handleSendMessage(undefined, quick)}
+                            className="px-3.5 py-2 rounded-xl bg-white/90 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] hover:border-[#3f6212] dark:hover:border-[#d2f885] text-xs font-medium text-slate-700 dark:text-[#f4f2f0] transition-colors"
+                          >
+                            {quick}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  renderedMessages.map((msg, realIdx) => (
+                    );
+                  }
+                  return visibleFeedMessages.map((msg) => {
+                    const origIdx = renderedMessages.findIndex((m) => m.id === msg.id);
+                    return (
                     <MessageBubble
                       key={msg.id}
                       id={msg.id}
                       lang={lang}
+                      currentUid={publicProfile.uid}
                       text={msg.text}
                       senderName={msg.senderName}
                       timestampText={formatTime(msg.createdAt, msg.optimistic)}
@@ -4069,7 +4675,11 @@ export default function App() {
                       onReply={() => setReplyingTo(msg)}
                       onCopy={() => {
                         if (msg.text) {
-                          void navigator.clipboard?.writeText(msg.text).catch(() => null);
+                          const parsedCall = parseCallLogText(msg.text);
+                          const copyVal = parsedCall
+                            ? formatCallLogSummaryText(parsedCall, lang, publicProfile.uid)
+                            : msg.text;
+                          void navigator.clipboard?.writeText(copyVal).catch(() => null);
                         }
                       }}
                       onShowInfo={() => setMessageInfoTarget(msg)}
@@ -4083,8 +4693,8 @@ export default function App() {
                         deleteChatMessage({
                           chat: activeChat,
                           message: msg,
-                          previousMessage: realIdx > 0 ? renderedMessages[realIdx - 1] : null,
-                          isLatest: realIdx === renderedMessages.length - 1,
+                          previousMessage: origIdx > 0 ? renderedMessages[origIdx - 1] : null,
+                          isLatest: origIdx >= 0 && origIdx === renderedMessages.length - 1,
                           currentUid: publicProfile.uid,
                         })
                       }
@@ -4093,8 +4703,9 @@ export default function App() {
                         resolveChunkedAttachment(activeChat.id, msgId, marker)
                       }
                     />
-                  ))
-                )}
+                    );
+                  });
+                })()}
 
                 {/* Real-time Animated Peer Typing Indicator */}
                 <AnimatePresence>
@@ -4107,11 +4718,11 @@ export default function App() {
                       transition={{ type: 'spring', stiffness: 360, damping: 28 }}
                       className="flex items-center gap-2 pt-1"
                     >
-                      <div className="px-4 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center gap-2.5 shadow-sm">
-                        <span className="w-6 h-6 rounded-full bg-blue-600/10 text-blue-600 dark:text-blue-400 text-[11px] font-bold flex items-center justify-center shrink-0">
+                      <div className="px-4 py-2.5 rounded-2xl bg-white/90 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] flex items-center gap-2.5 shadow-sm">
+                        <span className="w-6 h-6 rounded-full bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] text-[11px] font-bold flex items-center justify-center shrink-0">
                           {activePeerTypers[0].displayName.slice(0, 1).toUpperCase()}
                         </span>
-                        <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                        <span className="text-xs font-medium text-slate-600 dark:text-[#a6a4ad]">
                           {activePeerTypers[0].displayName}
                         </span>
                         <span className="flex items-center gap-1" aria-label="typing">
@@ -4127,7 +4738,7 @@ export default function App() {
                                 repeat: Infinity,
                                 delay: dot * 0.14,
                               }}
-                              className="w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-blue-400"
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--looply-accent-text)]"
                             />
                           ))}
                         </span>
@@ -4141,24 +4752,24 @@ export default function App() {
 
               {/* Jump-to-Top & Jump-to-Bottom Scroll Arrow Controls */}
               {renderedMessages.length > 0 && (
-                <div className="absolute bottom-3 right-3 z-20 flex flex-col gap-1.5">
+                <div className="absolute bottom-2.5 right-2.5 z-20 flex flex-col gap-1">
                   <button
                     type="button"
                     onClick={() => scrollFeedToTop(true)}
                     aria-label={t(lang, 'scrollToTopLabel')}
                     title={t(lang, 'scrollToTopLabel')}
-                    className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 shadow-md flex items-center justify-center transition-colors"
+                    className="w-8 h-8 rounded-xl bg-white/90 dark:bg-[#191a1f]/90 backdrop-blur-md border border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-[var(--looply-accent-soft)] hover:text-[var(--looply-accent-text)] shadow-md flex items-center justify-center transition-colors"
                   >
-                    <ArrowUp className="w-4 h-4" />
+                    <ArrowUp className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => scrollFeedToBottom(true)}
                     aria-label={t(lang, 'scrollToBottomLabel')}
                     title={t(lang, 'scrollToBottomLabel')}
-                    className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 shadow-md flex items-center justify-center transition-colors"
+                    className="w-8 h-8 rounded-xl bg-white/90 dark:bg-[#191a1f]/90 backdrop-blur-md border border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-[var(--looply-accent-soft)] hover:text-[var(--looply-accent-text)] shadow-md flex items-center justify-center transition-colors"
                   >
-                    <ArrowDown className="w-4 h-4" />
+                    <ArrowDown className="w-3.5 h-3.5" />
                   </button>
                 </div>
               )}
@@ -4174,7 +4785,7 @@ export default function App() {
                     transition={{ type: 'spring', stiffness: 400, damping: 28 }}
                     whileTap={{ scale: 0.95 }}
                     onClick={() => scrollFeedToBottom(true)}
-                    className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 min-h-[38px] px-4 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-lg shadow-blue-600/30 flex items-center gap-1.5 whitespace-nowrap"
+                    className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 min-h-[38px] px-4 rounded-full bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold shadow-lg flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <ArrowDown className="w-3.5 h-3.5 shrink-0" />
                     <span>{t(lang, 'newMessageBtn')}</span>
@@ -4200,7 +4811,13 @@ export default function App() {
                 >
                   <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
                     <span className="font-semibold">{t(lang, 'replyingTo')}: </span>
-                    {replyingTo.text || replyingTo.attachmentName}
+                    {(() => {
+                      const parsedReplyCall = parseCallLogText(replyingTo.text);
+                      if (parsedReplyCall) {
+                        return formatCallLogSummaryText(parsedReplyCall, lang, publicProfile.uid);
+                      }
+                      return replyingTo.text || replyingTo.attachmentName;
+                    })()}
                   </div>
                   <button
                     type="button"
@@ -4349,7 +4966,7 @@ export default function App() {
 
             {/* Organized 2-Row Composer Dock (or Blocked Contact Banner) */}
             <div
-              className={`border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 shrink-0 chat-composer-container${
+              className={`relative z-30 overflow-visible border-t border-slate-200/80 dark:border-[#24252c] bg-white/90 dark:bg-[#15161b]/90 backdrop-blur-xl shrink-0 chat-composer-container${
                 hasNetlifyBadge ? ' has-netlify-badge' : ''
               }`}
             >
@@ -4378,9 +4995,100 @@ export default function App() {
                 return (
               <form
                 onSubmit={(e) => handleSendMessage(e)}
-                className="px-2.5 pt-2 pb-1.5 sm:px-4 sm:pt-3 sm:pb-2.5 space-y-2"
+                className="px-2.5 pt-2 pb-2 sm:px-4 sm:pt-2.5 sm:pb-3 space-y-2"
               >
-                {/* Row 1: Full-width Input / Live Voice Waveform + Voice Button next to Send Button */}
+                {/* Row 1 (Top): Photo (Files vs Live Camera Menu), Emoji & File options above the message input */}
+                <div ref={photoMenuRef} className="relative z-40">
+                  <AnimatePresence>
+                    {photoMenuOpen && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                        transition={{ duration: 0.14 }}
+                        className="absolute bottom-full left-0 mb-2.5 z-50 w-64 max-w-[calc(100vw-24px)] rounded-2xl bg-white/95 dark:bg-[#191a1f]/98 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] shadow-2xl p-1.5 space-y-1"
+                      >
+                        <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#777780]">
+                          {t(lang, 'photoSourceTitle')}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhotoMenuOpen(false);
+                            imageInputRef.current?.click();
+                          }}
+                          className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-[#22242c] text-left flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] transition-colors"
+                        >
+                          <span className="w-8 h-8 rounded-lg bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
+                            <ImagePlus className="w-4 h-4" />
+                          </span>
+                          <span className="truncate">{t(lang, 'chooseFromFiles')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhotoMenuOpen(false);
+                            setChatCameraOpen(true);
+                          }}
+                          className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-[#22242c] text-left flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] transition-colors"
+                        >
+                          <span className="w-8 h-8 rounded-lg bg-emerald-600/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                            <Camera className="w-4 h-4" />
+                          </span>
+                          <span className="truncate">{t(lang, 'takePhotoNow')}</span>
+                        </button>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  <div className="flex items-center gap-1.5 justify-start overflow-x-auto no-scrollbar min-h-[38px]">
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.92 }}
+                      onClick={() => setPhotoMenuOpen((v) => !v)}
+                      title={t(lang, 'photoSourceTitle')}
+                      aria-label={t(lang, 'photoSourceTitle')}
+                      aria-expanded={photoMenuOpen}
+                      className={`min-h-[36px] px-2.5 rounded-xl border flex items-center gap-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        photoMenuOpen
+                          ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                          : 'bg-slate-100 dark:bg-[#191a1f] border-transparent dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-200 dark:hover:bg-[#22242c]'
+                      }`}
+                    >
+                      <ImagePlus
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          photoMenuOpen ? 'text-current' : 'text-[var(--looply-accent-text)]'
+                        }`}
+                      />
+                      <span>{t(lang, 'photoBtn')}</span>
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.92 }}
+                      onClick={() => setShowEmojiPicker((v) => !v)}
+                      aria-label="Toggle emojis"
+                      className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${
+                        showEmojiPicker
+                          ? 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border border-[var(--looply-accent-border)]'
+                          : 'bg-slate-100 dark:bg-[#191a1f] border border-transparent dark:border-[#2b2c33] text-slate-600 dark:text-[#a6a4ad] hover:bg-slate-200 dark:hover:bg-[#22242c]'
+                      }`}
+                    >
+                      <Smile className="w-4 h-4" />
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.92 }}
+                      onClick={() => fileInputRef.current?.click()}
+                      title={t(lang, 'uploadFile')}
+                      aria-label={t(lang, 'uploadFile')}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-transparent dark:border-[#2b2c33] text-emerald-600 dark:text-emerald-400 hover:bg-slate-200 dark:hover:bg-[#22242c] transition-colors shrink-0"
+                    >
+                      <Paperclip className="w-4 h-4 shrink-0" />
+                    </motion.button>
+                  </div>
+                </div>
+
+                {/* Row 2 (Bottom): Full-width Message Input / Live Voice Waveform + Voice Button + Send Button */}
                 {isRecordingVoice ? (
                   <div className="flex items-center gap-2 p-2 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70">
                     <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0 ml-1" />
@@ -4392,7 +5100,7 @@ export default function App() {
                     <div
                       role="img"
                       aria-label={t(lang, 'liveWaveLabel')}
-                      className="flex-1 min-w-[60px] h-8 px-1.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-red-200/70 dark:border-red-900/40 flex items-center justify-between gap-[2px] overflow-hidden"
+                      className="flex-1 min-w-[60px] h-8 px-1.5 rounded-xl bg-white/80 dark:bg-[#0c0d10]/70 border border-red-200/70 dark:border-red-900/40 flex items-center justify-between gap-[2px] overflow-hidden"
                     >
                       {voiceWaveform.map((level, idx) => (
                         <span
@@ -4407,7 +5115,7 @@ export default function App() {
                       onClick={() => stopVoiceRecording('cancel')}
                       aria-label={t(lang, 'cancelVoice')}
                       title={t(lang, 'cancelVoice')}
-                      className="min-h-[36px] min-w-[36px] px-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-red-600 flex items-center justify-center shrink-0"
+                      className="min-h-[36px] min-w-[36px] px-2 rounded-xl bg-white dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] text-slate-600 dark:text-[#f4f2f0] hover:text-red-600 flex items-center justify-center shrink-0"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -4423,7 +5131,7 @@ export default function App() {
                     </button>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus-within:border-blue-500 dark:focus-within:border-blue-500 transition-colors">
+                  <div className="flex items-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] focus-within:border-[var(--looply-accent)] transition-colors">
                     <div className="relative flex-1 min-w-0 flex items-center">
                       <textarea
                         rows={1}
@@ -4458,7 +5166,7 @@ export default function App() {
                           }
                         }}
                         placeholder={t(lang, 'typeMessage')}
-                        className="w-full min-h-[40px] max-h-28 py-2.5 px-2.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none resize-none leading-snug"
+                        className="w-full min-h-[40px] max-h-28 py-2.5 px-2.5 bg-transparent text-sm text-slate-900 dark:text-[#f4f2f0] placeholder:text-slate-400 dark:placeholder:text-[#777780] focus:outline-none resize-none leading-snug"
                       />
                     </div>
 
@@ -4486,7 +5194,7 @@ export default function App() {
                         preparingAttachment ||
                         voiceBusy
                       }
-                      className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-medium flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors overflow-hidden"
+                      className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-40 text-[var(--looply-accent-fg)] text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors overflow-hidden shadow-sm"
                     >
                       <motion.span
                         key={sendPulseKey}
@@ -4501,97 +5209,6 @@ export default function App() {
                     </motion.button>
                   </div>
                 )}
-
-                {/* Row 2: Photo (Files vs Live Camera Menu), Emoji & File tucked neatly into the left space */}
-                <div ref={photoMenuRef} className="relative">
-                  <AnimatePresence>
-                    {photoMenuOpen && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                        transition={{ duration: 0.14 }}
-                        className="absolute bottom-full left-0 mb-2 z-40 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-1.5 space-y-1"
-                      >
-                        <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          {t(lang, 'photoSourceTitle')}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPhotoMenuOpen(false);
-                            imageInputRef.current?.click();
-                          }}
-                          className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-left flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
-                        >
-                          <span className="w-8 h-8 rounded-lg bg-blue-600/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                            <ImagePlus className="w-4 h-4" />
-                          </span>
-                          <span className="truncate">{t(lang, 'chooseFromFiles')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPhotoMenuOpen(false);
-                            setChatCameraOpen(true);
-                          }}
-                          className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-left flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
-                        >
-                          <span className="w-8 h-8 rounded-lg bg-emerald-600/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                            <Camera className="w-4 h-4" />
-                          </span>
-                          <span className="truncate">{t(lang, 'takePhotoNow')}</span>
-                        </button>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-
-                  <div
-                    className={`flex items-center gap-1.5 justify-start overflow-x-auto no-scrollbar min-h-[42px] ${
-                      hasNetlifyBadge ? 'pr-[186px] sm:pr-[206px]' : ''
-                    }`}
-                  >
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.92 }}
-                      onClick={() => setPhotoMenuOpen((v) => !v)}
-                      title={t(lang, 'photoSourceTitle')}
-                      aria-label={t(lang, 'photoSourceTitle')}
-                      aria-expanded={photoMenuOpen}
-                      className={`min-h-[36px] px-2.5 rounded-xl border flex items-center gap-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                        photoMenuOpen
-                          ? 'bg-blue-600 border-blue-600 text-white'
-                          : 'bg-slate-100 dark:bg-slate-900 border-transparent text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <ImagePlus className={`w-3.5 h-3.5 shrink-0 ${photoMenuOpen ? 'text-white' : 'text-blue-600 dark:text-blue-400'}`} />
-                      <span>{t(lang, 'photoBtn')}</span>
-                    </motion.button>
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.92 }}
-                      onClick={() => setShowEmojiPicker((v) => !v)}
-                      aria-label="Toggle emojis"
-                      className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${
-                        showEmojiPicker
-                          ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800'
-                          : 'bg-slate-100 dark:bg-slate-900 border border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <Smile className="w-4 h-4" />
-                    </motion.button>
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.92 }}
-                      onClick={() => fileInputRef.current?.click()}
-                      title={t(lang, 'uploadFile')}
-                      aria-label={t(lang, 'uploadFile')}
-                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-900 border border-transparent text-emerald-600 dark:text-emerald-400 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors shrink-0"
-                    >
-                      <Paperclip className="w-4 h-4 shrink-0" />
-                    </motion.button>
-                  </div>
-                </div>
               </form>
                 );
               })()}
@@ -4609,10 +5226,10 @@ export default function App() {
           >
             <div className="max-w-4xl w-full mx-auto my-auto space-y-6 sm:space-y-8">
               <div className="space-y-2">
-                <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white text-balance">
+                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-[#f4f2f0] text-balance">
                   {t(lang, 'hubTitle')}
                 </h1>
-                <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+                <p className="text-sm text-slate-600 dark:text-[#a6a4ad] max-w-2xl">
                   {t(lang, 'hubSubtitle')}
                 </p>
               </div>
@@ -4624,16 +5241,16 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   whileHover={{ y: -3 }}
                   transition={{ duration: 0.18, delay: 0.02, ease: [0.16, 1, 0.3, 1] }}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-xs"
+                  className="bg-white/90 dark:bg-[#15161b]/85 backdrop-blur-xl border border-slate-200/80 dark:border-[#2b2c33] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
                 >
                   <div className="space-y-3">
-                    <div className="w-11 h-11 rounded-2xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-2xl bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center">
                       <Mail className="w-5 h-5" />
                     </div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0]">
                       {t(lang, 'cardGmailTitle')}
                     </h2>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
                       {t(lang, 'cardGmailDesc')}
                     </p>
                   </div>
@@ -4644,7 +5261,7 @@ export default function App() {
                       setConnectModalTab('gmail');
                       setConnectModalOpen(true);
                     }}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors text-center leading-snug"
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-bold transition-colors text-center leading-snug shadow-sm"
                   >
                     {t(lang, 'cardGmailAction')}
                   </motion.button>
@@ -4656,16 +5273,16 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   whileHover={{ y: -3 }}
                   transition={{ duration: 0.18, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-xs"
+                  className="bg-white/90 dark:bg-[#15161b]/85 backdrop-blur-xl border border-slate-200/80 dark:border-[#2b2c33] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
                 >
                   <div className="space-y-3">
-                    <div className="w-11 h-11 rounded-2xl bg-emerald-600/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-600/10 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
                       <KeyRound className="w-5 h-5" />
                     </div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0]">
                       {t(lang, 'cardCodeTitle')}
                     </h2>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
                       {t(lang, 'cardCodeDesc')}
                     </p>
                   </div>
@@ -4676,7 +5293,7 @@ export default function App() {
                       setConnectModalTab('invite');
                       setConnectModalOpen(true);
                     }}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-medium transition-colors text-center leading-snug"
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-900 dark:bg-[#22232b] hover:bg-slate-800 dark:hover:bg-[#2b2d37] border border-transparent dark:border-[#343640] text-white dark:text-[#f4f2f0] text-xs font-semibold transition-colors text-center leading-snug"
                   >
                     {t(lang, 'cardCodeAction')}
                   </motion.button>
@@ -4688,16 +5305,16 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   whileHover={{ y: -3 }}
                   transition={{ duration: 0.18, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-xs"
+                  className="bg-white/90 dark:bg-[#15161b]/85 backdrop-blur-xl border border-slate-200/80 dark:border-[#2b2c33] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
                 >
                   <div className="space-y-3">
-                    <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-[#1f2027] text-slate-700 dark:text-[#d2f885] flex items-center justify-center">
                       <Wifi className="w-5 h-5" />
                     </div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0]">
                       {t(lang, 'cardBtTitle')}
                     </h2>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
                       {t(lang, 'cardBtDesc')}
                     </p>
                   </div>
@@ -4708,7 +5325,7 @@ export default function App() {
                       setBtInitialMode('bluetooth');
                       setWorkspaceView('bluetooth');
                     }}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-medium transition-colors text-center leading-snug"
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl border border-slate-200/80 dark:border-[#2b2c33] bg-white/70 dark:bg-[#1a1b22]/80 hover:bg-slate-50 dark:hover:bg-[#22232b] text-slate-800 dark:text-[#f4f2f0] text-xs font-semibold transition-colors text-center leading-snug"
                   >
                     {t(lang, 'cardBtAction')}
                   </motion.button>
@@ -4716,9 +5333,9 @@ export default function App() {
               </div>
 
               {/* Join by Invite Code & Gemini AI Quick Bars */}
-              <div className="pt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <KeyRound className="w-4 h-4" />
+              <div className="pt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-200/80 dark:border-[#2b2c33]">
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-[#a6a4ad]">
+                  <KeyRound className="w-4 h-4 text-[var(--looply-accent-text)]" />
                   <span>Got an invite code from a friend?</span>
                   <button
                     type="button"
@@ -4726,7 +5343,7 @@ export default function App() {
                       setConnectModalTab('invite');
                       setConnectModalOpen(true);
                     }}
-                    className="font-semibold text-blue-600 dark:text-blue-400 hover:underline ml-1"
+                    className="font-semibold text-[var(--looply-accent-text)] hover:underline ml-1"
                   >
                     Enter Invite Code
                   </button>
@@ -4735,16 +5352,16 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void sharePublicApp()}
-                    className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
+                    className="min-h-[38px] px-3.5 rounded-2xl border border-slate-200/80 dark:border-[#2b2c33] bg-white/85 dark:bg-[#15161b]/85 backdrop-blur-md hover:bg-slate-50 dark:hover:bg-[#1f2027] text-slate-700 dark:text-[#f4f2f0] text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
                   >
                     {copiedAppLink ? (
                       <>
-                        <Check className="w-4 h-4 text-emerald-600" />
+                        <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                         {t(lang, 'appLinkCopied')}
                       </>
                     ) : (
                       <>
-                        <Share2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                        <Share2 className="w-4 h-4 text-[var(--looply-accent-text)]" />
                         {t(lang, 'shareAppLink')}
                       </>
                     )}
@@ -4755,7 +5372,7 @@ export default function App() {
                       setActiveChatId(null);
                       setWorkspaceView('gemini');
                     }}
-                    className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
+                    className="min-h-[38px] px-3.5 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-bold flex items-center gap-2 whitespace-nowrap transition-colors shadow-sm"
                   >
                     <GeminiLogo variant="icon" size={16} />
                     Open Gemini AI
@@ -4767,6 +5384,268 @@ export default function App() {
         )}
         </AnimatePresence>
       </main>
+
+      {/* COLUMN 4: DESKTOP AFTERGLOW DETAILS & SHARED MOMENTS DRAWER */}
+      {workspaceView === 'chat' && activeChat && desktopDetailsOpen && (() => {
+        const activePeer = getChatPeerProfile(activeChat);
+        const peerUid = activeChat.participantIds.find((id) => id !== publicProfile.uid);
+        const canSeePres = canSeePeerPresence(activePeer, true);
+        const peerOnline = isPeerOnline(activePeer, nowTick, true);
+        const peerPresText = formatPresenceLabel(activePeer, lang, nowTick, true);
+        const isPeerBlocked = Boolean(peerUid && privateInfo.blockedUids?.includes(peerUid));
+        const isPinned = pinnedOrderMap.has(activeChat.id);
+        const isMuted = mutedChatIds.includes(activeChat.id);
+        const isSoundMuted = mutedSoundChatIds.includes(activeChat.id);
+        const canCallPeer = activeChat.participantIds.length >= 2 && !isPeerBlocked;
+        const sharedImages = renderedMessages.filter(
+          (m) =>
+            m.attachmentType === 'image' &&
+            typeof m.attachmentData === 'string' &&
+            !m.attachmentData.startsWith('CHUNKED::') &&
+            m.attachmentData.length > 0
+        );
+        const peerMasked = resolvePeerMaskedHint({
+          targetHint: activeChat.targetHint,
+          channel: activeChat.channel,
+          peerMaskedEmail: activePeer?.maskedEmail,
+          peerEmail:
+            activePeer?.showGmail === false
+              ? ''
+              : peerEmailsByChat[activeChat.id] || pendingEmailsByChat[activeChat.id] || '',
+          peerShowGmail: activePeer?.showGmail,
+          viewerEmail: privateInfo?.email || firebaseUser?.email || '',
+          lang,
+        });
+
+        return (
+          <aside className="hidden xl:flex w-[292px] shrink-0 flex-col border-l border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#15161b]/88 backdrop-blur-xl h-full overflow-y-auto">
+            <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-[#24252c] flex items-center justify-between gap-2 shrink-0">
+              <span className="font-display text-sm font-bold text-slate-900 dark:text-[#f4f2f0]">
+                {t(lang, 'detailsPanelTitle')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDesktopDetailsOpen(false)}
+                aria-label="Close Details"
+                className="min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-700 dark:hover:text-[#f4f2f0]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-5">
+              {/* Peer Avatar & Quick Actions */}
+              <div className="flex flex-col items-center text-center space-y-2.5 pt-1">
+                {activePeer?.photoUrl ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxImage({
+                        url: activePeer.photoUrl,
+                        name: getChatDisplayName(activeChat),
+                        isAvatar: true,
+                      })
+                    }
+                    title={t(lang, 'tapToEnlargePhoto')}
+                    aria-label={t(lang, 'tapToEnlargePhoto')}
+                    className="group relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)] transition-transform hover:scale-[1.03] active:scale-95 cursor-zoom-in"
+                  >
+                    <UserAvatar
+                      name={getChatDisplayName(activeChat)}
+                      photoUrl={activePeer.photoUrl}
+                      size="xl"
+                      isOnline={canSeePres ? peerOnline : undefined}
+                      ringColorClass="ring-white dark:ring-[#15161b]"
+                    />
+                    <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#23242b] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#f4f2f0] shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
+                      <Maximize2 className="w-3 h-3" />
+                    </span>
+                  </button>
+                ) : (
+                  <UserAvatar
+                    name={getChatDisplayName(activeChat)}
+                    photoUrl={activePeer?.photoUrl}
+                    size="xl"
+                    isOnline={canSeePres ? peerOnline : undefined}
+                    ringColorClass="ring-white dark:ring-[#15161b]"
+                  />
+                )}
+                <div className="space-y-0.5 min-w-0 w-full">
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+                    {getChatDisplayName(activeChat)}
+                  </h3>
+                  <p className={`text-xs font-medium ${peerOnline ? 'text-emerald-600 dark:text-[#d2f885]' : 'text-slate-500 dark:text-[#a6a4ad]'}`}>
+                    {peerPresText}
+                  </p>
+                  {peerMasked && (
+                    <p className="text-[11px] font-mono-tabular text-slate-400 dark:text-[#777780] truncate">
+                      {peerMasked}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-center gap-2.5 pt-1">
+                  {canCallPeer && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleStartCall(activeChat, 'audio')}
+                        title={t(lang, 'voiceCall')}
+                        aria-label={t(lang, 'voiceCall')}
+                        className="w-10 h-10 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] hover:opacity-90 flex items-center justify-center transition-opacity"
+                      >
+                        <PhoneCall className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStartCall(activeChat, 'video')}
+                        title={t(lang, 'videoCall')}
+                        aria-label={t(lang, 'videoCall')}
+                        className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-200 dark:hover:bg-[#22232b] flex items-center justify-center transition-colors"
+                      >
+                        <Video className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPeerProfileModalOpen(true)}
+                    title={t(lang, 'viewProfile')}
+                    aria-label={t(lang, 'viewProfile')}
+                    className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-200 dark:hover:bg-[#22232b] flex items-center justify-center transition-colors"
+                  >
+                    <Info className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Bio Card */}
+              <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#191a1f]/80 border border-slate-200/80 dark:border-[#2b2c33] space-y-1">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#777780]">
+                  {t(lang, 'bioLabel')}
+                </div>
+                <p className="text-xs text-slate-700 dark:text-[#f4f2f0] leading-relaxed">
+                  {activePeer?.bio?.trim() || t(lang, 'noBioYet')}
+                </p>
+              </div>
+
+              {/* Shared Moments Gallery */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800 dark:text-[#f4f2f0]">
+                    {t(lang, 'sharedMomentsTitle')}
+                  </span>
+                  {sharedImages.length > 0 && (
+                    <span className="text-[11px] font-mono-tabular text-[#3f6212] dark:text-[#d2f885]">
+                      {sharedImages.length}
+                    </span>
+                  )}
+                </div>
+                {sharedImages.length === 0 ? (
+                  <p className="p-3 rounded-2xl bg-slate-50/70 dark:bg-[#191a1f]/50 border border-dashed border-slate-200 dark:border-[#2b2c33] text-[11px] text-slate-500 dark:text-[#777780] leading-relaxed">
+                    {t(lang, 'sharedMomentsEmpty')}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {sharedImages.slice(-6).reverse().map((imgMsg) => (
+                      <button
+                        key={`moment-${imgMsg.id}`}
+                        type="button"
+                        onClick={() =>
+                          setLightboxImage({
+                            url: imgMsg.attachmentData!,
+                            name: imgMsg.attachmentName || 'Shared moment',
+                          })
+                        }
+                        className="aspect-square rounded-xl overflow-hidden border border-slate-200/80 dark:border-[#2b2c33] hover:ring-2 hover:ring-[#3f6212] dark:hover:ring-[#d2f885] transition-all"
+                      >
+                        <img
+                          src={imgMsg.attachmentData}
+                          alt={imgMsg.attachmentName || 'Shared moment'}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Conversation Settings & Safety Controls */}
+              <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-[#24252c]">
+                <button
+                  type="button"
+                  onClick={() => handleTogglePinChat(activeChat.id)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/80 dark:bg-[#191a1f]/80 hover:bg-slate-100 dark:hover:bg-[#22232b] border border-slate-200/60 dark:border-[#2b2c33] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Pin className={`w-3.5 h-3.5 ${isPinned ? 'text-[#3f6212] dark:text-[#d2f885] rotate-45' : ''}`} />
+                    <span>{isPinned ? t(lang, 'unpinChat') : t(lang, 'pinChat')}</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMutedChatIds((prev) =>
+                      prev.includes(activeChat.id)
+                        ? prev.filter((id) => id !== activeChat.id)
+                        : [...prev, activeChat.id]
+                    )
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/80 dark:bg-[#191a1f]/80 hover:bg-slate-100 dark:hover:bg-[#22232b] border border-slate-200/60 dark:border-[#2b2c33] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    {isMuted ? <BellOff className="w-3.5 h-3.5 text-amber-500" /> : <Bell className="w-3.5 h-3.5" />}
+                    <span>{isMuted ? t(lang, 'unmuteChatLabel') : t(lang, 'muteChatLabel')}</span>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMutedSoundChatIds((prev) =>
+                      prev.includes(activeChat.id)
+                        ? prev.filter((id) => id !== activeChat.id)
+                        : [...prev, activeChat.id]
+                    )
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/80 dark:bg-[#191a1f]/80 hover:bg-slate-100 dark:hover:bg-[#22232b] border border-slate-200/60 dark:border-[#2b2c33] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    {isSoundMuted ? <VolumeX className="w-3.5 h-3.5 text-amber-500" /> : <Volume2 className="w-3.5 h-3.5" />}
+                    <span>{isSoundMuted ? t(lang, 'unmuteSoundLabel') : t(lang, 'muteSoundLabel')}</span>
+                  </span>
+                </button>
+
+                {peerUid && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleBlockUid(peerUid)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50/80 dark:bg-[#191a1f]/80 hover:bg-red-50 dark:hover:bg-red-950/30 border border-slate-200/60 dark:border-[#2b2c33] flex items-center justify-between text-xs font-semibold text-red-600 dark:text-red-400 transition-colors"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Ban className="w-3.5 h-3.5" />
+                      <span>{isPeerBlocked ? t(lang, 'unblockUserBtn') : t(lang, 'blockUserBtn')}</span>
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteChat(activeChat)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-red-50/70 dark:bg-red-950/25 hover:bg-red-100 dark:hover:bg-red-950/45 border border-red-200/60 dark:border-red-900/40 flex items-center justify-between text-xs font-semibold text-red-600 dark:text-red-400 transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{t(lang, 'deleteChatBtn')}</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          </aside>
+        );
+      })()}
 
       {/* Modals */}
       <AnimatePresence>
@@ -4828,22 +5707,22 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.97, y: 14 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl mobile-sheet-safe"
+              className="w-full max-w-sm bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200/80 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl mobile-sheet-safe"
             >
               <div className="sm:hidden flex justify-center pt-2.5 pb-0.5">
-                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#2b2c33]" />
               </div>
-              <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-[#2b2c33] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={() => setPreviewedUser(null)}
                     aria-label={t(lang, 'backBtn')}
-                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#1f2027] hover:bg-slate-200 dark:hover:bg-[#262830] text-slate-700 dark:text-[#f4f2f0]"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
                     {t(lang, 'userProfilePreviewTitle')}
                   </h3>
                 </div>
@@ -4851,7 +5730,7 @@ export default function App() {
                   type="button"
                   onClick={() => setPreviewedUser(null)}
                   aria-label="Close"
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1f2027]"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -4870,21 +5749,48 @@ export default function App() {
                   const isBusy = startingSearchUid === previewedUser.uid;
                   return (
                     <>
-                      <UserAvatar
-                        name={previewedUser.displayName}
-                        photoUrl={previewedUser.photoUrl}
-                        size="xl"
-                        isOnline={canSeePres ? isOnline : undefined}
-                        ringColorClass="ring-white dark:ring-slate-900"
-                      />
+                      {previewedUser.photoUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxImage({
+                              url: previewedUser.photoUrl,
+                              name: previewedUser.displayName,
+                              isAvatar: true,
+                            })
+                          }
+                          title={t(lang, 'tapToEnlargePhoto')}
+                          aria-label={t(lang, 'tapToEnlargePhoto')}
+                          className="group relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)] transition-transform hover:scale-[1.03] active:scale-95 cursor-zoom-in"
+                        >
+                          <UserAvatar
+                            name={previewedUser.displayName}
+                            photoUrl={previewedUser.photoUrl}
+                            size="xl"
+                            isOnline={canSeePres ? isOnline : undefined}
+                            ringColorClass="ring-white dark:ring-[#15161b]"
+                          />
+                          <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#23242b] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#f4f2f0] shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
+                            <Maximize2 className="w-3 h-3" />
+                          </span>
+                        </button>
+                      ) : (
+                        <UserAvatar
+                          name={previewedUser.displayName}
+                          photoUrl={previewedUser.photoUrl}
+                          size="xl"
+                          isOnline={canSeePres ? isOnline : undefined}
+                          ringColorClass="ring-white dark:ring-[#15161b]"
+                        />
+                      )}
                       <div className="space-y-1">
-                        <h4 className="text-lg font-bold text-slate-900 dark:text-white">
+                        <h4 className="font-display text-lg font-bold text-slate-900 dark:text-[#f4f2f0]">
                           {previewedUser.displayName}
                         </h4>
-                        <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        <div className="text-xs font-medium text-slate-500 dark:text-[#a6a4ad]">
                           {canSeePres ? (
                             isOnline ? (
-                              <span className="text-emerald-600 dark:text-emerald-400">
+                              <span className="text-emerald-600 dark:text-[#d2f885]">
                                 ● {t(lang, 'online')}
                               </span>
                             ) : (
@@ -4901,11 +5807,11 @@ export default function App() {
                           ) : null}
                         </div>
                       </div>
-                      <div className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-left">
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <div className="w-full p-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33] text-left">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#777780]">
                           {t(lang, 'bioLabel')}
                         </div>
-                        <p className="text-xs text-slate-700 dark:text-slate-300 mt-1 leading-relaxed">
+                        <p className="text-xs text-slate-700 dark:text-[#f4f2f0] mt-1 leading-relaxed">
                           {previewedUser.bio?.trim() ? previewedUser.bio : t(lang, 'noBioYet')}
                         </p>
                       </div>
@@ -4913,7 +5819,7 @@ export default function App() {
                         type="button"
                         disabled={Boolean(startingSearchUid)}
                         onClick={() => void handleStartChatFromSearch(previewedUser)}
-                        className="w-full min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                        className="w-full min-h-[44px] px-4 rounded-2xl bg-[#3f6212] dark:bg-[#d2f885] hover:bg-[#365314] dark:hover:bg-[#dffb9f] disabled:opacity-50 text-white dark:text-[#1d2814] text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
                       >
                         {isBusy ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -4946,13 +5852,26 @@ export default function App() {
               initialTab={profileModalTab}
               lang={lang}
               themeMode={themeMode}
+              accentTheme={accentTheme}
               soundOn={soundOn}
               notifPermission={notifPermission}
               enterToSend={enterToSend}
               publicProfile={publicProfile}
               privateInfo={privateInfo}
               peerProfiles={peerProfiles}
+              callHistory={callHistory}
               onClose={() => setProfileModalOpen(false)}
+              onOpenChatFromCall={(chatId) => {
+                setProfileModalOpen(false);
+                openChat(chatId);
+              }}
+              onStartCallFromHistory={(chatId, mode) => {
+                const targetChat = chats.find((c) => c.id === chatId);
+                if (targetChat) {
+                  setProfileModalOpen(false);
+                  handleStartCall(targetChat, mode);
+                }
+              }}
               onUpdated={(updates) => {
                 setPublicProfile((prev) =>
                   prev
@@ -4980,6 +5899,7 @@ export default function App() {
                 setLang(updates.language);
               }}
               onChangeTheme={(mode) => handleSelectThemeMode(mode)}
+              onChangeAccentTheme={handleChangeAccentTheme}
               onChangeLanguage={(nextLang) => setLang(nextLang)}
               onToggleSound={toggleSound}
               onRequestBgNotifications={() => void handleRequestBgNotifications()}
@@ -4990,6 +5910,7 @@ export default function App() {
                 setConnectModalTab('invite');
                 setConnectModalOpen(true);
               }}
+              onPreviewPhoto={(url, name) => setLightboxImage({ url, name, isAvatar: true })}
               onExportData={handleExportMyData}
               onLockAppNow={() => setAppLocked(true)}
               onAppLockChanged={() => setAppLockVersion((v) => v + 1)}
@@ -5108,6 +6029,7 @@ export default function App() {
                     authorOnline: peerOnline,
                   });
                 }}
+                onPreviewPhoto={(url, name) => setLightboxImage({ url, name, isAvatar: true })}
                 onDeleteChat={() => handleDeleteChat(activeChat)}
                 onClose={() => setPeerProfileModalOpen(false)}
               />
@@ -5196,9 +6118,16 @@ export default function App() {
         onClose={() => setChatCameraOpen(false)}
       />
 
-      {/* Smooth Image Lightbox Preview */}
+      {/* Smooth Image & Profile Photo Lightbox Preview */}
       <AnimatePresence>
-        {lightboxImage && (
+        {lightboxImage && (() => {
+          const displayLightboxUrl =
+            lightboxImage.isAvatar &&
+            lightboxImage.url.includes('googleusercontent.com') &&
+            /=s\d+-c$/.test(lightboxImage.url)
+              ? lightboxImage.url.replace(/=s\d+-c$/, '=s512-c')
+              : lightboxImage.url;
+          return (
           <motion.div
             key="image-lightbox"
             initial={{ opacity: 0 }}
@@ -5206,7 +6135,7 @@ export default function App() {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={() => setLightboxImage(null)}
-            className="fixed inset-0 z-50 bg-black/85 flex flex-col items-center justify-center p-4 gap-4"
+            className="fixed inset-0 z-[70] bg-black/88 backdrop-blur-sm flex flex-col items-center justify-center p-4 gap-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -5227,7 +6156,7 @@ export default function App() {
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => triggerFileDownload(lightboxImage.url, lightboxImage.name)}
+                  onClick={() => triggerFileDownload(displayLightboxUrl, lightboxImage.name)}
                   className="min-h-[40px] px-3.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Download className="w-4 h-4" />
@@ -5244,18 +6173,23 @@ export default function App() {
               </div>
             </div>
             <motion.img
-              initial={{ opacity: 0, scale: 0.95 }}
+              initial={{ opacity: 0, scale: 0.92 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              exit={{ opacity: 0, scale: 0.92 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              src={lightboxImage.url}
+              src={displayLightboxUrl}
               alt={lightboxImage.name}
               referrerPolicy="no-referrer"
-              className="max-h-[80dvh] max-w-full rounded-2xl object-contain shadow-2xl"
+              className={
+                lightboxImage.isAvatar
+                  ? 'w-72 h-72 sm:w-96 sm:h-96 max-w-[88vw] max-h-[75dvh] aspect-square rounded-3xl object-cover shadow-2xl border border-white/15 bg-black/50'
+                  : 'max-h-[80dvh] max-w-full rounded-2xl object-contain shadow-2xl'
+              }
             />
           </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
       {/* Message Delivery & Seen Info Dialog */}
@@ -5276,17 +6210,17 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.97, y: 14 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 pt-3 sm:pt-5 shadow-2xl space-y-4 mobile-sheet-safe"
+              className="w-full max-w-sm bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200/80 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl p-5 pt-3 sm:pt-5 shadow-2xl space-y-4 mobile-sheet-safe"
             >
               <div className="sm:hidden flex justify-center pb-0.5">
-                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#2b2c33]" />
               </div>
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-blue-600/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-[#3f6212]/12 dark:bg-[#d2f885]/15 text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
                     <Info className="w-4 h-4" />
                   </div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
                     {t(lang, 'msgInfoTitle')}
                   </h3>
                 </div>
@@ -5294,56 +6228,56 @@ export default function App() {
                   type="button"
                   onClick={() => setMessageInfoTarget(null)}
                   aria-label="Close"
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1f2027]"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-3 rounded-xl bg-blue-600 text-white text-xs leading-relaxed break-words max-h-28 overflow-y-auto">
+              <div className="p-3 rounded-2xl bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] font-medium text-xs leading-relaxed break-words max-h-28 overflow-y-auto">
                 {liveMessageInfo.text || liveMessageInfo.attachmentName || 'Attachment'}
               </div>
 
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33]">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-8 h-8 rounded-lg bg-slate-800 dark:bg-slate-800 flex items-center justify-center shrink-0">
-                      <Send className="w-3.5 h-3.5 -rotate-12 text-white" strokeWidth={2.2} />
+                    <span className="w-8 h-8 rounded-xl bg-slate-800 dark:bg-[#262830] flex items-center justify-center shrink-0">
+                      <Send className="w-3.5 h-3.5 -rotate-12 text-white dark:text-[#f4f2f0]" strokeWidth={2.2} />
                     </span>
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
                       {t(lang, 'msgSentLabel')}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 text-right">
+                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-[#a6a4ad] text-right">
                     {formatFullDateTime(liveMessageInfo.createdAt, lang) || formatTime(liveMessageInfo.createdAt, true)}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33]">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-8 h-8 rounded-lg bg-amber-500/15 flex items-center justify-center shrink-0">
+                    <span className="w-8 h-8 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0">
                       <Send className="w-3.5 h-3.5 -rotate-12 text-amber-500" strokeWidth={2.2} />
                     </span>
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
                       {t(lang, 'msgDeliveredLabel')}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 text-right">
+                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-[#a6a4ad] text-right">
                     {formatFullDateTime(liveMessageInfo.deliveredAt || liveMessageInfo.readAt, lang) ||
                       t(lang, 'msgStatusPending')}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33]">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-8 h-8 rounded-lg bg-emerald-500/15 flex items-center justify-center shrink-0">
-                      <Send className="w-3.5 h-3.5 -rotate-12 text-emerald-500" strokeWidth={2.2} />
+                    <span className="w-8 h-8 rounded-xl bg-emerald-500/15 flex items-center justify-center shrink-0">
+                      <Send className="w-3.5 h-3.5 -rotate-12 text-emerald-500 dark:text-[#d2f885]" strokeWidth={2.2} />
                     </span>
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
                       {t(lang, 'msgSeenLabel')}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 text-right">
+                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-[#a6a4ad] text-right">
                     {formatFullDateTime(liveMessageInfo.readAt, lang) ||
                       (liveMessageInfo.deliveredAt ? t(lang, 'msgNotSeenYet') : '—')}
                   </span>
@@ -5372,18 +6306,18 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.97, y: 14 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 pt-3 sm:pt-5 shadow-2xl space-y-4 mobile-sheet-safe"
+              className="w-full max-w-sm bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200/80 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl p-5 pt-3 sm:pt-5 shadow-2xl space-y-4 mobile-sheet-safe"
             >
               <div className="sm:hidden flex justify-center pb-0.5">
-                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#2b2c33]" />
               </div>
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-blue-600/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#3f6212]/12 dark:bg-[#d2f885]/15 text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
                     <Mail className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
                       {offlineEmailPrompt.peerName} {t(lang, 'offlinePromptTitle')}
                     </h3>
                     <p className="text-[11px] text-red-500 dark:text-red-400 font-medium truncate">
@@ -5396,25 +6330,25 @@ export default function App() {
                   disabled={offlineEmailPrompt.sending}
                   onClick={() => setOfflineEmailPrompt(null)}
                   aria-label="Close"
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1f2027]"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
                 {t(lang, 'offlinePromptDesc')}
               </p>
 
               <div className="space-y-1.5">
                 {!offlineEmailPrompt.editingEmail &&
                 /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(offlineEmailPrompt.toEmail.trim()) ? (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 flex items-center justify-between gap-2">
+                  <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50/80 dark:bg-[#1f2617]/80 border border-emerald-200 dark:border-[#394b21] flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                      <div className="text-[11px] font-semibold text-emerald-700 dark:text-[#d2f885]">
                         {t(lang, 'sendingToGmailLabel')}
                       </div>
-                      <div className="text-xs font-mono-tabular font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                      <div className="text-xs font-mono-tabular font-bold text-slate-900 dark:text-[#f4f2f0] truncate mt-0.5">
                         {maskEmail(offlineEmailPrompt.toEmail.trim().toLowerCase())}
                       </div>
                     </div>
@@ -5426,7 +6360,7 @@ export default function App() {
                           prev ? { ...prev, toEmail: '', editingEmail: true } : prev
                         )
                       }
-                      className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                      className="text-[11px] font-semibold text-[#3f6212] dark:text-[#d2f885] hover:underline shrink-0"
                     >
                       {t(lang, 'editEmailBtn')}
                     </button>
@@ -5434,7 +6368,7 @@ export default function App() {
                 ) : (
                   <>
                     <div className="flex items-center justify-between gap-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#a6a4ad]">
                         {t(lang, 'sendingToGmailLabel')}
                       </label>
                       {(
@@ -5463,7 +6397,7 @@ export default function App() {
                               };
                             })
                           }
-                          className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                          className="text-[11px] font-semibold text-[#3f6212] dark:text-[#d2f885] hover:underline"
                         >
                           {/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(offlineEmailPrompt.toEmail.trim())
                             ? t(lang, 'done')
@@ -5480,14 +6414,14 @@ export default function App() {
                         )
                       }
                       placeholder={t(lang, 'recipientGmailPlaceholder')}
-                      className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full min-h-[42px] px-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33] text-xs text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
                     />
                   </>
                 )}
               </div>
 
               {officialMailerReady === true && !offlineEmailPrompt.error && (
-                <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                <p className="text-[11px] font-medium text-emerald-600 dark:text-[#d2f885]">
                   ✓ {t(lang, 'officialMailerReadyNote')}
                 </p>
               )}
@@ -5518,7 +6452,7 @@ export default function App() {
                       }));
                       setOfflineEmailPrompt(null);
                     }}
-                    className="w-full min-h-[42px] px-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    className="w-full min-h-[42px] px-3 rounded-2xl border border-[#3f6212]/30 dark:border-[#d2f885]/30 bg-[#3f6212]/10 dark:bg-[#d2f885]/12 hover:bg-[#3f6212]/15 dark:hover:bg-[#d2f885]/20 text-[#3f6212] dark:text-[#d2f885] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>{t(lang, 'openGmailAppBtn')}</span>
@@ -5530,7 +6464,7 @@ export default function App() {
                   type="button"
                   disabled={offlineEmailPrompt.sending}
                   onClick={() => setOfflineEmailPrompt(null)}
-                  className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  className="min-h-[42px] px-3.5 rounded-2xl border border-slate-200/80 dark:border-[#2b2c33] text-xs font-medium text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-50 dark:hover:bg-[#1f2027]"
                 >
                   {t(lang, 'dontAskOfflineChat')}
                 </button>
@@ -5572,10 +6506,10 @@ export default function App() {
                       );
                     }
                   }}
-                  className="flex-1 min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  className="flex-1 min-h-[42px] px-4 rounded-2xl bg-[#3f6212] dark:bg-[#d2f885] hover:bg-[#365314] dark:hover:bg-[#dffb9f] disabled:opacity-45 text-white dark:text-[#1d2814] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                 >
                   {offlineEmailPrompt.sending ? (
-                    <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
                   ) : (
                     <Send className="w-3.5 h-3.5" />
                   )}
@@ -5608,20 +6542,138 @@ export default function App() {
       </AnimatePresence>
 
       {/* Active 1-on-1 Voice / Video Call Overlay */}
-      <AnimatePresence>
-        {activeCall && publicProfile && (
-          <CallOverlay
-            key={activeCall.callId}
-            lang={lang}
-            currentUser={publicProfile}
-            activeCall={activeCall}
-            onClose={() => {
-              dismissedCallIdsRef.current.add(activeCall.callId);
-              setActiveCall(null);
-            }}
-          />
+      {activeCall && publicProfile && (
+        <CallOverlay
+          key={activeCall.callId}
+          lang={lang}
+          currentUser={publicProfile}
+          activeCall={activeCall}
+          onClose={() => {
+            const closedCall = activeCall;
+            dismissedCallIdsRef.current.add(closedCall.callId);
+            if (closedCall.chatId) {
+              setActiveChatId(closedCall.chatId);
+              setWorkspaceView('chat');
+            }
+            setActiveCall(null);
+          }}
+        />
+      )}
+
+      {/* Mandatory 18+ Age Verification Blocking Gate (Post-Auth) */}
+      {firebaseUser &&
+        publicProfile &&
+        privateInfo &&
+        privateInfo.ageVerified18Plus !== true &&
+        !appLocked && (
+          <div className="fixed inset-0 z-[70] bg-black/75 dark:bg-[#0c0d10]/90 backdrop-blur-2xl flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="w-full max-w-md bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200/80 dark:border-[#2b2c33] rounded-3xl p-6 sm:p-7 shadow-2xl space-y-5"
+            >
+              {under18Blocked ? (
+                <>
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-red-500/12 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                      <Ban className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-display text-lg font-bold text-slate-900 dark:text-[#f4f2f0]">
+                        {t(lang, 'under18BlockedTitle')}
+                      </h2>
+                    </div>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                    {t(lang, 'under18BlockedDesc')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="w-full min-h-[46px] px-4 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold transition-colors"
+                  >
+                    {t(lang, 'signOut')}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-[#3f6212]/12 dark:bg-[#d2f885]/15 text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-display text-lg font-bold text-slate-900 dark:text-[#f4f2f0]">
+                        {t(lang, 'ageGateTitle')}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-[#a6a4ad] mt-0.5">
+                        {publicProfile.displayName}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                    {t(lang, 'ageGateDesc')}
+                  </p>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="post-auth-dob-input"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-[#f4f2f0]"
+                    >
+                      <Calendar className="w-3.5 h-3.5 text-[#3f6212] dark:text-[#d2f885]" />
+                      <span>{t(lang, 'dobLabel')}</span>
+                    </label>
+                    <input
+                      id="post-auth-dob-input"
+                      type="date"
+                      max={new Date().toISOString().split('T')[0]}
+                      value={ageModalDob}
+                      onChange={(e) => {
+                        setAgeModalDob(e.target.value);
+                        setAgeModalError('');
+                      }}
+                      className="w-full min-h-[46px] px-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33] text-sm text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-[#777780]">
+                      {t(lang, 'dobHint')}
+                    </p>
+                  </div>
+
+                  {ageModalError && (
+                    <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/25 text-xs font-medium text-red-600 dark:text-red-400">
+                      {ageModalError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      disabled={savingAge}
+                      className="min-h-[44px] px-4 rounded-2xl border border-slate-200/80 dark:border-[#2b2c33] text-xs font-semibold text-slate-700 dark:text-[#a6a4ad] hover:bg-slate-50 dark:hover:bg-[#1f2027] transition-colors"
+                    >
+                      {t(lang, 'signOut')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmAgeModal()}
+                      disabled={savingAge || !ageModalDob}
+                      className="flex-1 min-h-[44px] px-4 rounded-2xl bg-[#3f6212] dark:bg-[#d2f885] hover:bg-[#365314] dark:hover:bg-[#dffb9f] disabled:opacity-45 text-white dark:text-[#1d2814] text-xs font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
+                    >
+                      {savingAge ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-4 h-4" />
+                      )}
+                      <span>{t(lang, 'ageVerifyConfirmBtn')}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </motion.div>
+          </div>
         )}
-      </AnimatePresence>
 
       {/* 4-Digit App PIN Lock Screen */}
       {appLocked && isAppLockEnabled(publicProfile.uid) && (

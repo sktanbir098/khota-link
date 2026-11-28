@@ -83,7 +83,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'email', 'phoneNumber', 'language', 'pinnedChatIds',
           'readReceiptsEnabled', 'blockedUids', 'acceptedPolicyVersion', 'acceptedPolicyAt',
-          'updatedAt'
+          'ageVerified18Plus', 'birthYear', 'ageVerifiedAt', 'updatedAt'
         ])
         && data.uid is string && data.uid == userId && isValidId(data.uid)
         && data.email is string && data.email.size() <= 120
@@ -111,6 +111,13 @@ service cloud.firestore {
           && data.acceptedPolicyVersion.size() <= 24
         ))
         && (!('acceptedPolicyAt' in data) || data.acceptedPolicyAt is timestamp)
+        && (!('ageVerified18Plus' in data) || data.ageVerified18Plus is bool)
+        && (!('birthYear' in data) || (
+          data.birthYear is int
+          && data.birthYear >= 1900
+          && data.birthYear <= 2030
+        ))
+        && (!('ageVerifiedAt' in data) || data.ageVerifiedAt is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -384,7 +391,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'chatId', 'callerUid', 'callerName', 'callerPhoto',
           'calleeUid', 'calleeName', 'calleePhoto', 'participantIds',
-          'mode', 'status', 'offerSdp', 'answerSdp', 'createdAt', 'updatedAt'
+          'mode', 'status', 'offerSdp', 'answerSdp',
+          'connectedAtMs', 'endedAtMs', 'durationSec',
+          'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == callId && isValidId(data.id)
         && data.chatId is string && isValidId(data.chatId)
@@ -402,6 +411,9 @@ service cloud.firestore {
         && data.status in ['ringing', 'connected', 'declined', 'ended', 'missed']
         && data.offerSdp is string && data.offerSdp.size() <= 24000
         && data.answerSdp is string && data.answerSdp.size() <= 24000
+        && (!('connectedAtMs' in data) || (data.connectedAtMs is int && data.connectedAtMs >= 0 && data.connectedAtMs <= 9999999999999))
+        && (!('endedAtMs' in data) || (data.endedAtMs is int && data.endedAtMs >= 0 && data.endedAtMs <= 9999999999999))
+        && (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 86400))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -472,6 +484,7 @@ service cloud.firestore {
           && docId == 'info'
           && isValidUserPrivate(incoming(), userId)
           && (!('acceptedPolicyAt' in incoming()) || incoming().acceptedPolicyAt == request.time)
+          && (!('ageVerifiedAt' in incoming()) || incoming().ageVerifiedAt == request.time)
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedUser()
           && isOwner(userId)
@@ -484,10 +497,15 @@ service cloud.firestore {
             || ('acceptedPolicyAt' in existing() && incoming().acceptedPolicyAt == existing().acceptedPolicyAt)
             || incoming().acceptedPolicyAt == request.time
           )
+          && (
+            !('ageVerifiedAt' in incoming())
+            || ('ageVerifiedAt' in existing() && incoming().ageVerifiedAt == existing().ageVerifiedAt)
+            || incoming().ageVerifiedAt == request.time
+          )
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'email', 'phoneNumber', 'language', 'pinnedChatIds',
             'readReceiptsEnabled', 'blockedUids', 'acceptedPolicyVersion', 'acceptedPolicyAt',
-            'updatedAt'
+            'ageVerified18Plus', 'birthYear', 'ageVerifiedAt', 'updatedAt'
           ]);
         allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(docId) && docId == 'info';
       }
@@ -930,7 +948,7 @@ service cloud.firestore {
             && existing().status == 'ringing'
             && incoming().status == 'connected'
             && incoming().answerSdp.size() >= 1
-            && incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'connectedAtMs', 'updatedAt'])
           )
           ||
           // Action 2: Caller updates offer SDP while ringing
@@ -944,7 +962,7 @@ service cloud.firestore {
           (
             request.auth.uid in existing().participantIds
             && incoming().status in ['declined', 'ended', 'missed']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'connectedAtMs', 'endedAtMs', 'durationSec', 'updatedAt'])
           )
         );
       allow delete: if false;

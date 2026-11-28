@@ -242,28 +242,28 @@ export const LegalPolicyModal: React.FC<Props> = ({
         exit={{ opacity: 0, scale: 0.97, y: 14 }}
         transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl max-h-[92dvh] flex flex-col mobile-sheet-safe"
+        className="w-full max-w-2xl bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl max-h-[92dvh] flex flex-col mobile-sheet-safe"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
-          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#3a3a42]" />
         </div>
 
         {/* Header */}
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-[#24252c] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onClose}
               aria-label={t(lang, 'backBtn')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#23242b] hover:bg-slate-200 dark:hover:bg-[#2d2e36] text-slate-700 dark:text-[#f4f2f0] shrink-0 transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
                 {t(lang, 'legalSectionTitle')}
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+              <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad] font-mono-tabular truncate">
                 {t(lang, 'policyEffectiveLabel')} v{CURRENT_POLICY_VERSION}
               </p>
             </div>
@@ -272,14 +272,14 @@ export const LegalPolicyModal: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#23242b] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Policy Tabs */}
-        <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+        <div className="px-4 sm:px-6 pt-3 pb-2 border-b border-slate-100 dark:border-[#24252c] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
           {(
             [
               { id: 'privacy' as const, label: t(lang, 'privacyPolicyTitle'), Icon: Lock },
@@ -297,8 +297,8 @@ export const LegalPolicyModal: React.FC<Props> = ({
                 onClick={() => setActiveTab(tab.id)}
                 className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   active
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] shadow-xs'
+                    : 'bg-slate-100 dark:bg-[#23242b] text-slate-600 dark:text-[#c7c5cc] hover:bg-slate-200 dark:hover:bg-[#2d2e36]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -311,8 +311,8 @@ export const LegalPolicyModal: React.FC<Props> = ({
         {/* Content Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1 min-h-0">
           <div className="space-y-1">
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white">{content.title}</h3>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+            <h3 className="font-display text-lg font-bold text-slate-900 dark:text-[#f4f2f0]">{content.title}</h3>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
               {content.subtitle}
             </p>
           </div>
@@ -321,12 +321,12 @@ export const LegalPolicyModal: React.FC<Props> = ({
             {content.sections.map((sec) => (
               <section
                 key={sec.heading}
-                className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-1.5"
               >
-                <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
                   {sec.heading}
                 </h4>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-[#c7c5cc] leading-relaxed">
                   {sec.body}
                 </p>
               </section>
@@ -335,9 +335,9 @@ export const LegalPolicyModal: React.FC<Props> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+        <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 dark:border-[#24252c] bg-slate-50/70 dark:bg-[#15161b]/80 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-[#a6a4ad]">
+            <FileCheck2 className="w-4 h-4 text-emerald-600 dark:text-[#d2f885] shrink-0" />
             <span>
               LoopLy Official · v{CURRENT_POLICY_VERSION}
               {alreadyAccepted ? ` · ${t(lang, 'policyAcceptedBadge')}` : ''}
@@ -349,7 +349,7 @@ export const LegalPolicyModal: React.FC<Props> = ({
               type="button"
               disabled={accepting}
               onClick={() => void handleAccept()}
-              className="min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-4 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-50 text-white dark:text-[#1d2814] text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Check className="w-4 h-4" />
               <span>{t(lang, 'acknowledgePolicyBtn')}</span>
@@ -358,7 +358,7 @@ export const LegalPolicyModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[40px] px-4 rounded-xl bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-semibold transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-4 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold transition-colors whitespace-nowrap"
             >
               OK
             </button>

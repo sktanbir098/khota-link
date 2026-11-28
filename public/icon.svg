@@ -4,57 +4,52 @@
       <stop offset="0%" stop-color="#0f172a"/>
       <stop offset="100%" stop-color="#1e293b"/>
     </linearGradient>
-    <linearGradient id="ll-ring" x1="0.15" y1="0.1" x2="0.85" y2="0.9">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="55%" stop-color="#e2e8f0"/>
-      <stop offset="100%" stop-color="#38bdf8"/>
-    </linearGradient>
-    <linearGradient id="ll-accent" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#2563eb"/>
-    </linearGradient>
   </defs>
   <rect width="512" height="512" rx="118" fill="url(#ll-bg)"/>
   <rect x="10" y="10" width="492" height="492" rx="108" fill="none" stroke="#334155" stroke-opacity="0.55" stroke-width="4"/>
 
-  <!-- Primary sweeping painterly brush-stroke O ring -->
-  <path
-    d="M 272 108 C 358 114, 412 184, 404 268 C 396 352, 326 408, 244 402 C 160 396, 102 328, 110 242 C 118 164, 180 106, 260 108 C 282 109, 304 114, 322 122"
-    fill="none"
-    stroke="url(#ll-ring)"
-    stroke-width="34"
-    stroke-linecap="round"
-  />
-
-  <!-- Inner textured dry-brush bristle stroke -->
-  <path
-    d="M 232 132 C 164 146, 126 206, 134 274 C 142 338, 198 384, 268 380 C 336 376, 386 322, 384 252 C 383 224, 374 198, 358 178"
-    fill="none"
-    stroke="#ffffff"
-    stroke-opacity="0.88"
-    stroke-width="14"
-    stroke-linecap="round"
-    stroke-dasharray="210 26 92 18 140 22"
-  />
-
-  <!-- Outer dynamic brush flare & cyan accent sweep -->
-  <path
-    d="M 142 152 C 186 106, 266 94, 330 124 C 378 146, 406 196, 402 252"
-    fill="none"
-    stroke="url(#ll-accent)"
-    stroke-width="11"
-    stroke-linecap="round"
-    stroke-dasharray="145 20 68 16 80"
-  />
-
-  <!-- Lower dry-brush taper flick -->
-  <path
-    d="M 134 334 C 174 388, 250 412, 318 386 C 354 372, 382 344, 396 310"
-    fill="none"
-    stroke="#ffffff"
-    stroke-opacity="0.72"
-    stroke-width="9"
-    stroke-linecap="round"
-    stroke-dasharray="96 18 54 14 40"
-  />
+  <g transform="translate(58 58) scale(6.1875)" fill="#ffffff">
+    <!-- Inner ring -->
+    <circle cx="32.0" cy="20.8" r="1.37"/>
+    <circle cx="38.58" cy="22.94" r="1.55"/>
+    <circle cx="42.65" cy="28.54" r="1.89"/>
+    <circle cx="42.65" cy="35.46" r="2.27"/>
+    <circle cx="38.58" cy="41.06" r="2.52"/>
+    <circle cx="32.0" cy="43.2" r="2.52"/>
+    <circle cx="25.42" cy="41.06" r="2.27"/>
+    <circle cx="21.35" cy="35.46" r="1.89"/>
+    <circle cx="21.35" cy="28.54" r="1.55"/>
+    <circle cx="25.42" cy="22.94" r="1.37"/>
+    <!-- Middle ring -->
+    <circle cx="36.35" cy="14.53" r="1.53"/>
+    <circle cx="43.97" cy="18.56" r="1.75"/>
+    <circle cx="48.85" cy="25.66" r="2.09"/>
+    <circle cx="49.86" cy="34.22" r="2.46"/>
+    <circle cx="46.79" cy="42.26" r="2.78"/>
+    <circle cx="40.32" cy="47.96" r="2.94"/>
+    <circle cx="31.95" cy="50.0" r="2.91"/>
+    <circle cx="23.59" cy="47.92" r="2.69"/>
+    <circle cx="17.16" cy="42.19" r="2.35"/>
+    <circle cx="14.13" cy="34.12" r="1.98"/>
+    <circle cx="15.19" cy="25.57" r="1.67"/>
+    <circle cx="20.1" cy="18.49" r="1.49"/>
+    <circle cx="27.74" cy="14.51" r="1.45"/>
+    <!-- Outer ring -->
+    <circle cx="36.92" cy="7.28" r="1.22"/>
+    <circle cx="46.0" cy="11.05" r="1.39"/>
+    <circle cx="52.95" cy="18.0" r="1.65"/>
+    <circle cx="56.72" cy="27.08" r="1.97"/>
+    <circle cx="56.72" cy="36.92" r="2.29"/>
+    <circle cx="52.95" cy="46.0" r="2.55"/>
+    <circle cx="46.0" cy="52.95" r="2.72"/>
+    <circle cx="36.92" cy="56.72" r="2.74"/>
+    <circle cx="27.08" cy="56.72" r="2.63"/>
+    <circle cx="18.0" cy="52.95" r="2.4"/>
+    <circle cx="11.05" cy="46.0" r="2.1"/>
+    <circle cx="7.28" cy="36.92" r="1.77"/>
+    <circle cx="7.28" cy="27.08" r="1.48"/>
+    <circle cx="11.05" cy="18.0" r="1.27"/>
+    <circle cx="18.0" cy="11.05" r="1.17"/>
+    <circle cx="27.08" cy="7.28" r="1.15"/>
+  </g>
 </svg>

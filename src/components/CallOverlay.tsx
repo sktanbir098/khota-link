@@ -22,12 +22,14 @@ import {
   acceptCallSession,
   createCallSession,
   getCallRtcConfig,
+  recordCallLogMessage,
   sendCallCandidate,
   subscribeCallCandidates,
   subscribeCallSession,
   updateCallStatus,
   warmRtcConfig,
 } from '../lib/callService';
+import { CallLogOutcome, formatCallTimeRange } from '../lib/callLog';
 import { t } from '../lib/i18n';
 import {
   playCallHangupTone,
@@ -135,6 +137,7 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
   const [minimized, setMinimized] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [finalDurationSec, setFinalDurationSec] = useState(0);
+  const [finalTimeRange, setFinalTimeRange] = useState('');
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [hasLocalVideo, setHasLocalVideo] = useState(false);
   const [remoteAudioFlowing, setRemoteAudioFlowing] = useState(false);
@@ -164,7 +167,11 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
   const closingRef = useRef(false);
   const userEndedRef = useRef(false);
   const connectedStartedRef = useRef(false);
+  const callStartedAtMsRef = useRef<number>(
+    activeCall.initialSession?.createdAt?.toMillis?.() || Date.now()
+  );
   const connectedAtMsRef = useRef<number | null>(null);
+  const callLogTriggeredRef = useRef(false);
   const elapsedSecRef = useRef(0);
   const iceConnectedRef = useRef(false);
   const micMutedRef = useRef(false);
@@ -339,20 +346,121 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
     }
   }, []);
 
+  const computeCurrentDuration = useCallback(
+    (endMs: number, sessionSnapshot?: CallSession | null): number => {
+      const connMs =
+        connectedAtMsRef.current ??
+        (sessionSnapshot?.connectedAtMs && sessionSnapshot.connectedAtMs > 0
+          ? sessionSnapshot.connectedAtMs
+          : null);
+      if (connMs && endMs >= connMs) {
+        return Math.max(elapsedSecRef.current, Math.floor((endMs - connMs) / 1000));
+      }
+      if (typeof sessionSnapshot?.durationSec === 'number' && sessionSnapshot.durationSec > 0) {
+        return sessionSnapshot.durationSec;
+      }
+      return elapsedSecRef.current;
+    },
+    []
+  );
+
+  const persistCallLogOnce = useCallback(
+    (outcome: CallLogOutcome, actorIsMe: boolean, sessionSnapshot?: CallSession | null) => {
+      if (callLogTriggeredRef.current) return;
+      callLogTriggeredRef.current = true;
+      const call = activeCallRef.current;
+      const me = currentUserRef.current;
+      if (!call.chatId) return;
+
+      const endMs =
+        sessionSnapshot?.endedAtMs && sessionSnapshot.endedAtMs > 0
+          ? sessionSnapshot.endedAtMs
+          : Date.now();
+      const connMs =
+        connectedAtMsRef.current ??
+        (sessionSnapshot?.connectedAtMs && sessionSnapshot.connectedAtMs > 0
+          ? sessionSnapshot.connectedAtMs
+          : null);
+      const startMs =
+        connMs ??
+        sessionSnapshot?.createdAt?.toMillis?.() ??
+        callStartedAtMsRef.current ??
+        endMs;
+      const durSec =
+        outcome === 'ended' && connMs
+          ? Math.max(elapsedSecRef.current, Math.floor((endMs - connMs) / 1000))
+          : sessionSnapshot?.durationSec ?? 0;
+
+      const isOutgoing = call.direction === 'outgoing';
+      const callerUid = isOutgoing ? me.uid : call.peerUid;
+      const callerName = isOutgoing ? me.displayName : call.peerName;
+      const calleeUid = isOutgoing ? call.peerUid : me.uid;
+      const calleeName = isOutgoing ? call.peerName : me.displayName;
+
+      const writeLog = () =>
+        recordCallLogMessage({
+          chatId: call.chatId,
+          callId: call.callId,
+          senderUid: me.uid,
+          senderName: me.displayName,
+          lang: langRef.current,
+          payload: {
+            v: 1,
+            callId: call.callId,
+            mode: call.mode,
+            outcome,
+            callerUid,
+            callerName,
+            calleeUid,
+            calleeName,
+            startMs,
+            endMs: Math.max(startMs, endMs),
+            durationSec: outcome === 'ended' ? durSec : 0,
+          },
+        });
+
+      if (actorIsMe) {
+        void writeLog();
+      } else {
+        window.setTimeout(() => {
+          void writeLog();
+        }, 420);
+      }
+    },
+    []
+  );
+
   const finishAndClose = useCallback(
-    (label: string, delayMs = 1150) => {
+    (label: string, delayMs = 850, snapshot?: CallSession | null) => {
       if (closingRef.current) return;
       closingRef.current = true;
-      setFinalDurationSec(elapsedSecRef.current);
+      const endMs =
+        snapshot?.endedAtMs && snapshot.endedAtMs > 0 ? snapshot.endedAtMs : Date.now();
+      const dur = computeCurrentDuration(endMs, snapshot);
+      const startMs =
+        connectedAtMsRef.current ??
+        (snapshot?.connectedAtMs && snapshot.connectedAtMs > 0
+          ? snapshot.connectedAtMs
+          : snapshot?.createdAt?.toMillis?.() ?? callStartedAtMsRef.current ?? endMs);
+      setFinalDurationSec(dur);
+      setFinalTimeRange(formatCallTimeRange(startMs, Math.max(startMs, endMs), langRef.current));
       setPhase('ended');
       setStatusLabel(label);
-      void playCallHangupTone();
-      teardownMediaAndPc();
+      try {
+        void playCallHangupTone();
+      } catch {
+        // Ignore audio tone failures
+      }
+      try {
+        teardownMediaAndPc();
+      } catch {
+        // Ignore teardown failures
+      }
       window.setTimeout(() => {
         onCloseRef.current();
       }, delayMs);
     },
-    [teardownMediaAndPc]
+    [computeCurrentDuration, teardownMediaAndPc]
   );
 
   const acquireLocalMedia = useCallback(
@@ -529,6 +637,20 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
     }
   }, []);
 
+  // Safety watchdog: whenever call enters 'ended' without a blocking error, ensure it returns to messages
+  useEffect(() => {
+    if (phase !== 'ended' || errorMsg) return;
+    const timer = window.setTimeout(() => {
+      try {
+        teardownMediaAndPc();
+      } catch {
+        // Ignore
+      }
+      onCloseRef.current();
+    }, 1050);
+    return () => window.clearTimeout(timer);
+  }, [phase, errorMsg, teardownMediaAndPc]);
+
   // Automatically start 100% free WebSocket Live Voice Relay backup if WebRTC P2P hasn't connected within 2.5s after pickup
   useEffect(() => {
     if (phase !== 'connected' || iceConnected) return;
@@ -552,17 +674,26 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
       if (session.offerSdp) {
         latestOfferSdpRef.current = session.offerSdp;
       }
+      if (typeof session.connectedAtMs === 'number' && session.connectedAtMs > 0 && !connectedAtMsRef.current) {
+        connectedAtMsRef.current = session.connectedAtMs;
+      }
+      if (session.createdAt?.toMillis?.()) {
+        callStartedAtMsRef.current = session.createdAt.toMillis();
+      }
 
       if (session.status === 'declined') {
-        finishAndClose(t(langRef.current, 'callDeclined'), 1150);
+        persistCallLogOnce('declined', false, session);
+        finishAndClose(t(langRef.current, 'callDeclined'), 1150, session);
         return;
       }
       if (session.status === 'ended') {
-        finishAndClose(t(langRef.current, 'callEnded'), 1100);
+        persistCallLogOnce('ended', false, session);
+        finishAndClose(t(langRef.current, 'callEnded'), 1100, session);
         return;
       }
       if (session.status === 'missed') {
-        finishAndClose(t(langRef.current, 'callMissed'), 1150);
+        persistCallLogOnce('missed', false, session);
+        finishAndClose(t(langRef.current, 'callMissed'), 1150, session);
         return;
       }
 
@@ -626,6 +757,7 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
     ensureRemoteAudioPlaying,
     finishAndClose,
     markCallConnected,
+    persistCallLogOnce,
   ]);
 
   // Outgoing call initializer (keyed strictly by callId)
@@ -691,7 +823,17 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
         }
 
         if (userEndedRef.current || cancelled || closingRef.current) {
-          void updateCallStatus({ callId: call.callId, status: 'ended' });
+          const endMs = Date.now();
+          const finalOutcome: CallLogOutcome = connectedStartedRef.current ? 'ended' : 'missed';
+          const dur = computeCurrentDuration(endMs);
+          void updateCallStatus({
+            callId: call.callId,
+            status: finalOutcome,
+            connectedAtMs: connectedAtMsRef.current,
+            endedAtMs: endMs,
+            durationSec: finalOutcome === 'ended' ? dur : 0,
+          });
+          persistCallLogOnce(finalOutcome, true);
           return;
         }
 
@@ -712,7 +854,14 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
           startRingtone('ringback');
           missTimer = window.setTimeout(() => {
             if (!closingRef.current && !connectedStartedRef.current && !userEndedRef.current) {
-              void updateCallStatus({ callId: call.callId, status: 'missed' });
+              const endMs = Date.now();
+              void updateCallStatus({
+                callId: call.callId,
+                status: 'missed',
+                endedAtMs: endMs,
+                durationSec: 0,
+              });
+              persistCallLogOnce('missed', true);
               finishAndClose(t(langRef.current, 'callMissed'), 1150);
             }
           }, 45_000);
@@ -730,7 +879,7 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
       cancelled = true;
       if (missTimer !== null) window.clearTimeout(missTimer);
     };
-  }, [activeCall.callId, acquireLocalMedia, createPeerConnection, finishAndClose]);
+  }, [activeCall.callId, acquireLocalMedia, computeCurrentDuration, createPeerConnection, finishAndClose, persistCallLogOnce]);
 
   // High-precision wall-clock call duration timer once connected
   useEffect(() => {
@@ -830,7 +979,20 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
       if (!closingRef.current) {
         userEndedRef.current = true;
         if (callDocCreatedRef.current) {
-          void updateCallStatus({ callId: activeCallRef.current.callId, status: 'ended' });
+          const endMs = Date.now();
+          const finalOutcome: CallLogOutcome =
+            connectedStartedRef.current || activeCallRef.current.direction === 'incoming'
+              ? 'ended'
+              : 'missed';
+          const dur = computeCurrentDuration(endMs);
+          void updateCallStatus({
+            callId: activeCallRef.current.callId,
+            status: finalOutcome,
+            connectedAtMs: connectedAtMsRef.current,
+            endedAtMs: endMs,
+            durationSec: finalOutcome === 'ended' ? dur : 0,
+          });
+          persistCallLogOnce(finalOutcome, true);
         }
       }
       teardownMediaAndPc();
@@ -840,7 +1002,7 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
       window.removeEventListener('pagehide', onPageHide);
       teardownMediaAndPc();
     };
-  }, [teardownMediaAndPc]);
+  }, [computeCurrentDuration, persistCallLogOnce, teardownMediaAndPc]);
 
   const handleAcceptIncoming = async () => {
     unlockAudioNow();
@@ -868,15 +1030,26 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
       await waitForInitialIce(pc, 400);
 
       const answerSdpJson = serializeBoundedSdp(pc.localDescription, answer);
+      const connMs = Date.now();
+      connectedAtMsRef.current = connMs;
       await acceptCallSession({
         callId: activeCall.callId,
         answerSdp: answerSdpJson,
+        connectedAtMs: connMs,
       });
 
       markCallConnected();
     } catch (err) {
+      const endMs = Date.now();
       setErrorMsg(err instanceof Error ? err.message : 'Failed to answer call.');
-      void updateCallStatus({ callId: activeCall.callId, status: 'ended' });
+      setPhase('ended');
+      void updateCallStatus({
+        callId: activeCall.callId,
+        status: 'ended',
+        endedAtMs: endMs,
+        durationSec: 0,
+      });
+      persistCallLogOnce('ended', true);
     }
   };
 
@@ -884,17 +1057,38 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
     unlockAudioNow();
     userEndedRef.current = true;
     stopRingtone();
-    void updateCallStatus({ callId: activeCall.callId, status: 'declined' });
+    const endMs = Date.now();
+    void updateCallStatus({
+      callId: activeCall.callId,
+      status: 'declined',
+      endedAtMs: endMs,
+      durationSec: 0,
+    });
+    persistCallLogOnce('declined', true);
     finishAndClose(t(lang, 'callDeclined'), 850);
   };
 
   const handleHangup = () => {
     userEndedRef.current = true;
     stopRingtone();
+    const endMs = Date.now();
+    const finalOutcome: CallLogOutcome =
+      connectedStartedRef.current || activeCall.direction === 'incoming' ? 'ended' : 'missed';
+    const dur = finalOutcome === 'ended' ? computeCurrentDuration(endMs) : 0;
     if (callDocCreatedRef.current) {
-      void updateCallStatus({ callId: activeCall.callId, status: 'ended' });
+      void updateCallStatus({
+        callId: activeCall.callId,
+        status: finalOutcome,
+        connectedAtMs: connectedAtMsRef.current,
+        endedAtMs: endMs,
+        durationSec: dur,
+      });
+      persistCallLogOnce(finalOutcome, true);
     }
-    finishAndClose(t(lang, 'callEnded'), 1050);
+    finishAndClose(
+      t(lang, finalOutcome === 'missed' ? 'callMissed' : 'callEnded'),
+      1050
+    );
   };
 
   const toggleMic = () => {
@@ -1035,7 +1229,7 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
           initial={{ opacity: 0, y: -14, scale: 0.92 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -14, scale: 0.92 }}
-          className="fixed top-3 right-3 z-[60] max-w-[94vw] bg-slate-900 text-white border border-slate-700 rounded-2xl shadow-2xl px-3.5 py-2.5 flex items-center gap-3"
+          className="fixed top-3 right-3 z-[60] max-w-[94vw] bg-[#15161b]/95 backdrop-blur-xl text-[#f4f2f0] border border-[#2b2c33] rounded-2xl shadow-2xl px-3.5 py-2.5 flex items-center gap-3"
         >
           <UserAvatar
             name={activeCall.peerName}
@@ -1116,7 +1310,7 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[60] bg-slate-950 flex items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[60] bg-[#0c0d10]/95 backdrop-blur-md flex items-center justify-center p-0 sm:p-4"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.94, y: 18 }}
@@ -1127,37 +1321,41 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
             }
             exit={{ opacity: 0, scale: 0.9, y: 20 }}
             transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-            className="relative w-full h-[100dvh] sm:h-[88dvh] sm:max-h-[780px] sm:max-w-lg sm:rounded-3xl overflow-hidden bg-slate-950 border-0 sm:border sm:border-slate-800 shadow-2xl flex flex-col justify-between text-white"
+            className="relative w-full h-[100dvh] sm:h-[88dvh] sm:max-h-[780px] sm:max-w-lg sm:rounded-3xl overflow-hidden bg-[#15161b] border-0 sm:border sm:border-[#2b2c33] shadow-2xl flex flex-col justify-between text-[#f4f2f0]"
           >
             {/* Dynamic Studio Accent Backdrop */}
             <div
               aria-hidden="true"
               className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${
                 onHold
-                  ? 'bg-[radial-gradient(circle_at_50%_36%,rgba(245,158,11,0.22),transparent_62%)]'
+                  ? 'bg-[radial-gradient(circle_at_50%_36%,rgba(245,158,11,0.20),transparent_62%)]'
                   : phase === 'connected'
-                  ? 'bg-[radial-gradient(circle_at_50%_36%,rgba(16,185,129,0.24),transparent_62%)]'
+                  ? 'bg-[radial-gradient(circle_at_50%_36%,rgba(210,248,133,0.18),transparent_62%)]'
                   : phase === 'ended'
-                  ? 'bg-[radial-gradient(circle_at_50%_42%,rgba(239,68,68,0.25),transparent_58%)]'
-                  : 'bg-[radial-gradient(circle_at_50%_38%,rgba(37,99,235,0.24),transparent_60%)]'
+                  ? 'bg-[radial-gradient(circle_at_50%_42%,rgba(239,68,68,0.22),transparent_58%)]'
+                  : 'bg-[radial-gradient(circle_at_50%_38%,rgba(210,248,133,0.14),transparent_60%)]'
               }`}
             />
 
             {/* Top Bar */}
             <div className="relative z-20 px-4 pt-4 pb-3 flex items-center justify-between bg-gradient-to-b from-slate-950/95 via-slate-950/75 to-transparent">
               <div className="flex items-center gap-2.5 min-w-0">
-                {phase !== 'ended' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      phase === 'ringing-incoming' ? void handleDeclineIncoming() : setMinimized(true)
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (phase === 'ended') {
+                      teardownMediaAndPc();
+                      onCloseRef.current();
+                    } else {
+                      setMinimized(true);
                     }
-                    aria-label={t(lang, 'backBtn')}
-                    className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-white transition-colors shrink-0"
-                  >
-                    <ArrowLeft className="w-4 h-4" />
-                  </button>
-                )}
+                  }}
+                  aria-label={t(lang, 'backBtn')}
+                  className="min-h-[38px] px-3 flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-white text-xs font-semibold transition-colors shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>{t(lang, 'backBtn')}</span>
+                </button>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-white truncate">
                     {activeCall.mode === 'video' ? (
@@ -1367,15 +1565,17 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
                       <motion.div
                         initial={{ opacity: 0, y: 6 }}
                         animate={{ opacity: 1, y: 0 }}
-                        className="space-y-1.5"
+                        className="space-y-1.5 flex flex-col items-center"
                       >
                         <p className="text-sm font-semibold text-red-400">{statusLabel}</p>
-                        {finalDurationSec > 0 && (
-                          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-800 text-xs font-mono-tabular text-white/85">
-                            <span>{t(lang, 'callDurationSummary')}:</span>
-                            <span className="font-semibold text-white">
-                              {formatDuration(finalDurationSec)}
-                            </span>
+                        {(finalDurationSec > 0 || finalTimeRange) && (
+                          <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3 py-1 rounded-xl bg-slate-800/90 text-xs font-mono-tabular text-white/85">
+                            {finalTimeRange && <span>{finalTimeRange}</span>}
+                            {finalDurationSec > 0 && (
+                              <span className="font-semibold text-emerald-300">
+                                · {formatDuration(finalDurationSec)}
+                              </span>
+                            )}
                           </div>
                         )}
                       </motion.div>
@@ -1446,21 +1646,20 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
 
             {/* Bottom Controls Dock */}
             <div className="relative z-20 px-5 pt-4 pb-8 sm:pb-6 bg-gradient-to-t from-black/95 via-black/75 to-transparent">
-              {errorMsg && phase === 'ended' ? (
+              {phase === 'ended' ? (
                 <div className="flex justify-center">
                   <button
                     type="button"
                     onClick={() => {
                       teardownMediaAndPc();
-                      onClose();
+                      onCloseRef.current();
                     }}
-                    className="min-h-[48px] px-8 rounded-2xl bg-white text-slate-900 font-semibold text-sm"
+                    className="min-h-[48px] px-7 rounded-2xl bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm flex items-center justify-center gap-2 shadow-lg transition-colors"
                   >
-                    {t(lang, 'cancel')}
+                    <ArrowLeft className="w-4 h-4 shrink-0" />
+                    <span>{t(lang, 'backBtn')}</span>
                   </button>
                 </div>
-              ) : phase === 'ended' ? (
-                <div className="h-[52px]" />
               ) : phase === 'ringing-incoming' ? (
                 <div className="flex items-center justify-center gap-10">
                   <motion.button
@@ -1549,8 +1748,8 @@ export const CallOverlay: React.FC<Props> = ({ lang, currentUser, activeCall, on
                     aria-label={speakerOn ? t(lang, 'speakerOnLabel') : t(lang, 'speakerOffLabel')}
                     className={`min-h-[56px] min-w-[60px] px-3 rounded-2xl flex flex-col items-center justify-center gap-1 transition-colors border ${
                       speakerOn
-                        ? 'bg-blue-600 border-blue-500 text-white shadow-md shadow-blue-600/30'
-                        : 'bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-300'
+                        ? 'bg-[#d2f885] border-[#d2f885] text-[#1d2814] shadow-md shadow-[#d2f885]/20'
+                        : 'bg-[#202127] border-[#2b2c33] hover:bg-[#2a2b32] text-[#a6a4ad]'
                     }`}
                   >
                     {speakerOn ? <Volume2 className="w-5 h-5" /> : <Volume1 className="w-5 h-5" />}

@@ -90,7 +90,7 @@ export const UserAvatar: React.FC<Props> = ({
             repeat: Infinity,
             ease: 'easeInOut',
           }}
-          className={`pointer-events-none absolute ${sz.ringInset} rounded-full border-2 border-emerald-500`}
+          className={`pointer-events-none absolute ${sz.ringInset} rounded-full border-2 border-emerald-500 dark:border-[#d2f885]`}
         />
       )}
 
@@ -98,8 +98,8 @@ export const UserAvatar: React.FC<Props> = ({
       <div
         className={`relative w-full h-full rounded-full overflow-hidden flex items-center justify-center font-bold ${sz.text} ${
           isOnline === true
-            ? 'ring-2 ring-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-            : 'bg-blue-600/12 text-blue-600 dark:text-blue-400 border border-slate-200/80 dark:border-slate-700/80'
+            ? 'ring-2 ring-emerald-500 dark:ring-[#d2f885] bg-emerald-500/10 dark:bg-[#d2f885]/12 text-emerald-700 dark:text-[#d2f885]'
+            : 'bg-slate-900/10 dark:bg-[#292a31] text-slate-700 dark:text-[#d2f885] border border-slate-200/80 dark:border-white/10'
         }`}
       >
         {showImage ? (
@@ -115,13 +115,13 @@ export const UserAvatar: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Online (Green) / Offline (Red) Status Dot */}
+      {/* Online (Sage-Lime/Green) / Offline (Red) Status Dot */}
       {isOnline !== undefined && (
         <span
           title={presenceTitle}
           aria-label={presenceTitle}
           className={`absolute bottom-0 right-0 ${sz.dot} rounded-full ring-2 ${ringColorClass} ${
-            isOnline ? 'bg-emerald-500' : 'bg-red-500'
+            isOnline ? 'bg-emerald-500 dark:bg-[#d2f885]' : 'bg-rose-500'
           }`}
         />
       )}

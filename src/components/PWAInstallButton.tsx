@@ -38,21 +38,21 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
     <>
       {variant === 'card' ? (
         <div
-          className={`p-3.5 rounded-2xl bg-blue-50/90 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/70 flex items-center justify-between gap-3 ${className}`}
+          className={`p-3.5 rounded-2xl bg-lime-50/80 dark:bg-[#23261d]/75 border border-lime-200 dark:border-[#3c422c] flex items-center justify-between gap-3 ${className}`}
         >
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <Download className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <div className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0] flex items-center gap-2">
+              <Download className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
               <span>{t(lang, 'installAppBtn')}</span>
             </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+            <p className="text-xs text-slate-600 dark:text-[#a6a4ad] mt-0.5 leading-snug">
               {t(lang, 'installAppHint')}
             </p>
           </div>
           <button
             type="button"
             onClick={() => void handleClick()}
-            className="min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="min-h-[38px] px-3.5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span>{t(lang, 'installAppBtn')}</span>
@@ -63,7 +63,7 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
           type="button"
           onClick={() => void handleClick()}
           title={t(lang, 'installAppHint')}
-          className={`min-h-[38px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${className}`}
+          className={`min-h-[38px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${className}`}
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
           <span>{t(lang, 'installAppBtn')}</span>
@@ -77,25 +77,25 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-sm bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0]">
                 {t(lang, 'installAppBtn')}
               </h3>
               <button
                 type="button"
                 onClick={() => setShowInstructionsModal(false)}
                 aria-label="Close"
-                className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#23242b]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             {isIOS ? (
-              <ol className="space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              <ol className="space-y-3 text-xs text-slate-700 dark:text-[#c7c5cc] leading-relaxed">
                 <li className="flex items-center gap-2.5">
-                  <Share className="w-4 h-4 text-blue-600 shrink-0" />
+                  <Share className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
                   <span>
                     {lang === 'bn'
                       ? '১. Safari-এর নিচে Share বাটনে ট্যাপ করুন।'
@@ -103,7 +103,7 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
                   </span>
                 </li>
                 <li className="flex items-center gap-2.5">
-                  <PlusSquare className="w-4 h-4 text-blue-600 shrink-0" />
+                  <PlusSquare className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
                   <span>
                     {lang === 'bn'
                       ? '২. "Add to Home Screen" সিলেক্ট করে Add দিন — এরপর ইন্টারনেট ছাড়াই খুলতে পারবেন!'
@@ -112,7 +112,7 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
                 </li>
               </ol>
             ) : (
-              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              <p className="text-xs text-slate-600 dark:text-[#c7c5cc] leading-relaxed">
                 {lang === 'bn'
                   ? 'আপনার ব্রাউজারের মেনু (⋮) থেকে "Install app" বা "Add to Home screen" সিলেক্ট করলে LoopLy অফলাইনেও কাজ করবে।'
                   : 'Open your browser menu (⋮) and choose "Install app" or "Add to Home screen" to launch LoopLy offline anytime.'}
@@ -121,7 +121,7 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
             <button
               type="button"
               onClick={() => setShowInstructionsModal(false)}
-              className="w-full min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+              className="w-full min-h-[40px] rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold"
             >
               {lang === 'bn' ? 'ঠিক আছে' : 'Got it'}
             </button>

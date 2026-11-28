@@ -107,6 +107,16 @@
           "type": "string",
           "format": "date-time"
         },
+        "ageVerified18Plus": {
+          "type": "boolean"
+        },
+        "birthYear": {
+          "type": "integer"
+        },
+        "ageVerifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -766,6 +776,15 @@
         "answerSdp": {
           "type": "string",
           "maxLength": 24000
+        },
+        "connectedAtMs": {
+          "type": "integer"
+        },
+        "endedAtMs": {
+          "type": "integer"
+        },
+        "durationSec": {
+          "type": "integer"
         },
         "createdAt": {
           "type": "string",

@@ -10,6 +10,7 @@ import {
   Flag,
   Loader2,
   Mail,
+  Maximize2,
   Phone,
   Pin,
   PinOff,
@@ -57,6 +58,7 @@ interface Props {
   getGmailComposeUrl?: (toEmail: string) => string;
   onStartCall?: (mode: CallMode) => void;
   onOpenStatus: (statuses: UserStatus[], index: number) => void;
+  onPreviewPhoto?: (url: string, name: string) => void;
   onDeleteChat: () => Promise<void>;
   onClose: () => void;
 }
@@ -89,6 +91,7 @@ export const PeerProfileModal: React.FC<Props> = ({
   getGmailComposeUrl,
   onStartCall,
   onOpenStatus,
+  onPreviewPhoto,
   onDeleteChat,
   onClose,
 }) => {
@@ -174,22 +177,22 @@ export const PeerProfileModal: React.FC<Props> = ({
         exit={{ opacity: 0, scale: 0.97, y: 14 }}
         transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl overflow-hidden shadow-2xl max-h-[92dvh] flex flex-col mobile-sheet-safe"
+        className="w-full max-w-md bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl max-h-[92dvh] flex flex-col mobile-sheet-safe"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
-          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/15" />
         </div>
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onClose}
               aria-label={t(lang, 'backBtn')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#202127] hover:bg-slate-200 dark:hover:bg-[#2a2b32] text-slate-700 dark:text-[#f4f2f0] shrink-0 transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
               {t(lang, 'peerProfileTitle')}
             </h2>
           </div>
@@ -197,7 +200,7 @@ export const PeerProfileModal: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#202127] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -211,26 +214,48 @@ export const PeerProfileModal: React.FC<Props> = ({
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             className="flex flex-col items-center text-center space-y-3"
           >
-            <UserAvatar
-              name={displayName}
-              photoUrl={peerProfile?.photoUrl}
-              size="xl"
-              isOnline={isOnline}
-              presenceTitle={presenceLabel}
-              ringColorClass="ring-white dark:ring-slate-900"
-            />
+            {peerProfile?.photoUrl && onPreviewPhoto ? (
+              <button
+                type="button"
+                onClick={() => onPreviewPhoto(peerProfile.photoUrl, displayName)}
+                title={t(lang, 'tapToEnlargePhoto')}
+                aria-label={t(lang, 'tapToEnlargePhoto')}
+                className="group relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)] transition-transform hover:scale-[1.03] active:scale-95 cursor-zoom-in"
+              >
+                <UserAvatar
+                  name={displayName}
+                  photoUrl={peerProfile.photoUrl}
+                  size="xl"
+                  isOnline={isOnline}
+                  presenceTitle={presenceLabel}
+                  ringColorClass="ring-white dark:ring-[#15161b]"
+                />
+                <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#23242b] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#f4f2f0] shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
+                  <Maximize2 className="w-3 h-3" />
+                </span>
+              </button>
+            ) : (
+              <UserAvatar
+                name={displayName}
+                photoUrl={peerProfile?.photoUrl}
+                size="xl"
+                isOnline={isOnline}
+                presenceTitle={presenceLabel}
+                ringColorClass="ring-white dark:ring-[#15161b]"
+              />
+            )}
 
             <div className="space-y-1.5">
-              <h3 className="text-xl font-bold text-slate-900 dark:text-white">{displayName}</h3>
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium">
+              <h3 className="font-display text-xl font-bold text-slate-900 dark:text-[#f4f2f0]">{displayName}</h3>
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-[#2a3024] text-xs font-semibold">
                 <span
-                  className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-red-500'}`}
+                  className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 dark:bg-[#d2f885]' : 'bg-rose-500'}`}
                 />
                 <span
                   className={
                     isOnline
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-red-600 dark:text-red-400'
+                      ? 'text-emerald-700 dark:text-[#d2f885]'
+                      : 'text-rose-600 dark:text-rose-400'
                   }
                 >
                   {presenceLabel}
@@ -247,7 +272,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                     onClose();
                     onStartCall('audio');
                   }}
-                  className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                  className="min-h-[44px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
                 >
                   <Phone className="w-4 h-4 shrink-0" />
                   <span>{t(lang, 'voiceCall')}</span>
@@ -259,7 +284,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                     onClose();
                     onStartCall('video');
                   }}
-                  className="min-h-[44px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#25262c] dark:hover:bg-[#2f3038] border border-transparent dark:border-[#34353c] text-white dark:text-[#f4f2f0] text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
                 >
                   <Video className="w-4 h-4 shrink-0" />
                   <span>{t(lang, 'videoCall')}</span>
@@ -273,12 +298,12 @@ export const PeerProfileModal: React.FC<Props> = ({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.22, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-            className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1"
+            className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-1"
           >
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#777780]">
               {t(lang, 'bioLabel')}
             </div>
-            <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+            <p className="text-sm text-slate-800 dark:text-[#e6e5e7] leading-relaxed">
               {peerProfile?.bio?.trim() ? peerProfile.bio : t(lang, 'noBioYet')}
             </p>
           </motion.div>
@@ -288,10 +313,10 @@ export const PeerProfileModal: React.FC<Props> = ({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.22, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-            className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
+            className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-[#3f6212]/10 dark:bg-[#d2f885]/12 text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
                 {chat.channel === 'gmail' ? (
                   <Mail className="w-4 h-4" />
                 ) : (
@@ -299,14 +324,14 @@ export const PeerProfileModal: React.FC<Props> = ({
                 )}
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                <div className="text-xs font-semibold text-slate-900 dark:text-[#f4f2f0]">
                   {chat.channel === 'gmail'
                     ? 'Gmail Chat'
                     : chat.channel === 'phone'
                     ? 'Invite Code Chat'
                     : 'Nearby Direct'}
                 </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+                <div className="text-xs text-slate-500 dark:text-[#a6a4ad] font-mono-tabular truncate">
                   {resolvedPeerHint}
                 </div>
               </div>
@@ -318,8 +343,8 @@ export const PeerProfileModal: React.FC<Props> = ({
                 aria-pressed={isPinned}
                 className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
                   isPinned
-                    ? 'bg-blue-600 text-white hover:bg-blue-700'
-                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814]'
+                    : 'bg-white dark:bg-[#25262c] border border-slate-200 dark:border-[#34353c] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-100 dark:hover:bg-[#2f3038]'
                 }`}
               >
                 {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
@@ -528,7 +553,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                 type="button"
                 disabled={!isEmailValid || sendingAlert}
                 onClick={handleSendAlertNow}
-                className="w-full min-h-[42px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                className="w-full min-h-[42px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-40 text-white dark:text-[#1d2814] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
               >
                 {sendingAlert ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

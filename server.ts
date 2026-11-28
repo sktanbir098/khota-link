@@ -127,7 +127,7 @@ function parseGeminiPayload(body: unknown): {
     ROLE_INSTRUCTIONS[typeof rolePreset === 'string' ? rolePreset : 'assistant'] ||
     ROLE_INSTRUCTIONS.assistant;
 
-  const formattedHistory = Array.isArray(history)
+  const rawHistory = Array.isArray(history)
     ? history
         .filter(
           (turn) =>
@@ -137,11 +137,18 @@ function parseGeminiPayload(body: unknown): {
             turn.text.trim().length > 0
         )
         .slice(-24)
-        .map((turn) => ({
-          role: turn.role,
-          parts: [{ text: turn.text }],
-        }))
     : [];
+
+  const formattedHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+  for (const turn of rawHistory) {
+    if (formattedHistory.length === 0 && turn.role !== 'user') continue;
+    const prev = formattedHistory[formattedHistory.length - 1];
+    if (prev && prev.role === turn.role) {
+      prev.parts.push({ text: turn.text.trim() });
+    } else {
+      formattedHistory.push({ role: turn.role, parts: [{ text: turn.text.trim() }] });
+    }
+  }
 
   return { trimmedMessage, model, systemInstruction, formattedHistory };
 }
@@ -180,16 +187,15 @@ function resolveServerPort(isProd: boolean): number {
   const envPort = Number(process.env.PORT);
   const nginxPort = Number(process.env.NGINX_PORT);
 
-  // In AI Studio containers, nginx owns NGINX_PORT (typically 8080) and proxies to port 3000.
   if (envPort > 0 && envPort === nginxPort) {
     return defaultPort;
   }
 
-  if (!isProd) {
-    return defaultPort;
+  if (envPort > 0 && (isProd || !process.env.NGINX_PORT)) {
+    return envPort;
   }
 
-  return envPort > 0 ? envPort : defaultPort;
+  return defaultPort;
 }
 
 type RateBucket = { timestamps: number[] };
@@ -237,6 +243,15 @@ function sanitizeHttpUrl(rawUrl: string): string {
   }
 }
 
+function getClientIp(req: express.Request): string {
+  const cfIp = req.headers['cf-connecting-ip'];
+  const raw = Array.isArray(cfIp) ? cfIp[0] : cfIp;
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.trim().slice(0, 64);
+  }
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -249,6 +264,10 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(), payment=()');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: wss:; media-src 'self' blob: data: https:; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.web.app; object-src 'none'; base-uri 'self';"
+    );
     if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -313,7 +332,7 @@ async function startServer() {
       return;
     }
 
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = getClientIp(req);
     const ipLimit = checkRateLimit(`mail:ip:${ip}`, 20, 10 * 60 * 1000);
     if (!ipLimit.allowed) {
       res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
@@ -400,15 +419,15 @@ async function startServer() {
     const htmlContent = `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#f1f5f9; padding:16px 12px; color:#0f172a;">
         <div style="max-width:480px; margin:0 auto; background:#ffffff; border:1px solid #e2e8f0; border-radius:20px; overflow:hidden; box-shadow:0 6px 24px rgba(15,23,42,0.06);">
-          <div style="background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%); padding:20px 22px; color:#ffffff;">
-            <div style="font-size:18px; font-weight:700; letter-spacing:-0.01em;">Loop<span style="color:#38bdf8;">Ly</span></div>
-            <div style="font-size:12px; opacity:0.9; margin-top:3px;">${body.isBangla ? 'অফিশিয়াল মেসেজ অ্যালার্ট' : 'Official Message Alert'}</div>
+          <div style="background:linear-gradient(135deg,#0c0d10 0%,#191a1f 100%); padding:20px 22px; color:#f4f2f0;">
+            <div style="font-size:18px; font-weight:700; letter-spacing:-0.01em;">Loop<span style="color:#d2f885;">Ly</span></div>
+            <div style="font-size:12px; opacity:0.86; margin-top:3px;">${body.isBangla ? 'অফিশিয়াল মেসেজ অ্যালার্ট' : 'Official Message Alert'}</div>
           </div>
           <div style="padding:22px;">
             <table role="presentation" cellspacing="0" cellpadding="0" style="width:100%; margin-bottom:14px;">
               <tr>
                 <td style="width:40px; vertical-align:middle;">
-                  <div style="width:36px; height:36px; border-radius:12px; background:#dbeafe; color:#1d4ed8; font-weight:700; font-size:15px; line-height:36px; text-align:center;">${senderInitial}</div>
+                  <div style="width:36px; height:36px; border-radius:12px; background:#d2f885; color:#1d2814; font-weight:700; font-size:15px; line-height:36px; text-align:center;">${senderInitial}</div>
                 </td>
                 <td style="padding-left:10px; vertical-align:middle; font-size:14px; line-height:1.45; color:#334155;">
                   <strong style="color:#0f172a;">${safeSenderHtml}</strong> ${
@@ -422,11 +441,11 @@ async function startServer() {
             <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:14px; padding:14px 16px; font-size:14px; line-height:1.55; color:#0f172a; margin:0 0 18px;">
               “${safePreviewHtml}”
             </div>
-            <a href="${safeUrlHtml}" style="display:block; text-align:center; background:#2563eb; color:#ffffff; text-decoration:none; font-weight:600; font-size:14px; padding:13px 20px; border-radius:12px;">
+            <a href="${safeUrlHtml}" style="display:block; text-align:center; background:#d2f885; color:#1d2814; text-decoration:none; font-weight:700; font-size:14px; padding:13px 20px; border-radius:12px;">
               ${body.isBangla ? 'চ্যাটে জয়েন ও রিপ্লাই দিন →' : 'Join Chat & Reply →'}
             </a>
             <p style="margin:14px 0 0; font-size:12px; color:#475569; word-break:break-all; text-align:center;">
-              <a href="${safeUrlHtml}" style="color:#2563eb; text-decoration:underline;">${safeUrlHtml}</a>
+              <a href="${safeUrlHtml}" style="color:#1d2814; text-decoration:underline;">${safeUrlHtml}</a>
             </p>
             <p style="margin:14px 0 0; font-size:11px; color:#64748b; text-align:center;">
               ${body.isBangla ? 'এই মেসেজটি LoopLy অফিশিয়াল অ্যালার্ট সিস্টেম থেকে পাঠানো হয়েছে।' : 'Sent via LoopLy Official Alert System.'}
@@ -500,7 +519,7 @@ async function startServer() {
   });
 
   app.post('/api/gemini/stream', async (req, res) => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = getClientIp(req);
     const aiLimit = checkRateLimit(`gemini:ip:${ip}`, 45, 5 * 60 * 1000);
     if (!aiLimit.allowed) {
       res.setHeader('Retry-After', String(aiLimit.retryAfterSec));
@@ -572,7 +591,7 @@ async function startServer() {
   });
 
   app.post('/api/gemini/chat', async (req, res) => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = getClientIp(req);
     const aiLimit = checkRateLimit(`gemini:ip:${ip}`, 45, 5 * 60 * 1000);
     if (!aiLimit.allowed) {
       res.setHeader('Retry-After', String(aiLimit.retryAfterSec));
@@ -621,7 +640,7 @@ async function startServer() {
   const uiTranslationCache = new Map<string, Record<string, string>>();
 
   app.post('/api/translate-ui', async (req, res) => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = getClientIp(req);
     const limitRes = checkRateLimit(`i18n:ip:${ip}`, 30, 10 * 60 * 1000);
     if (!limitRes.allowed) {
       res.setHeader('Retry-After', String(limitRes.retryAfterSec));
@@ -742,7 +761,11 @@ async function startServer() {
   });
 
   const distDir = path.resolve(__dirname, 'dist');
-  const isProd = process.env.NODE_ENV === 'production';
+  const isAiStudioDev =
+    process.env.NODE_ENV === 'development' || Boolean(process.env.NGINX_PORT);
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    (!isAiStudioDev && fs.existsSync(distDir));
 
   if (isProd && fs.existsSync(distDir)) {
     app.use(express.static(distDir, { index: 'index.html' }));

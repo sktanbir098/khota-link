@@ -3,6 +3,32 @@
 
 :root {
   --netlify-badge-offset: 0px;
+  --font: 'DM Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --display: 'Manrope', 'DM Sans', 'Noto Sans Bengali', sans-serif;
+  --ag-canvas: #0c0d10;
+  --ag-surface: rgba(25, 26, 31, 0.78);
+  --ag-surface-strong: rgba(21, 22, 27, 0.88);
+  --ag-elevated: rgba(34, 35, 42, 0.82);
+  --ag-border: rgba(255, 255, 255, 0.08);
+  --ag-accent: #d2f885;
+  --ag-accent-text: #1d2814;
+  --looply-accent: #2563eb;
+  --looply-accent-hover: #1d4ed8;
+  --looply-accent-fg: #ffffff;
+  --looply-accent-text: #2563eb;
+  --looply-accent-soft: rgba(37, 99, 235, 0.12);
+  --looply-accent-border: rgba(37, 99, 235, 0.28);
+  --looply-bubble-bg: #2563eb;
+  --looply-bubble-fg: #ffffff;
+  --looply-bubble-muted: rgba(255, 255, 255, 0.8);
+  --looply-bubble-subtle: rgba(255, 255, 255, 0.14);
+  --looply-bubble-subtle-border: rgba(255, 255, 255, 0.22);
+}
+
+.dark {
+  --looply-accent-text: #60a5fa;
+  --looply-accent-soft: rgba(37, 99, 235, 0.18);
+  --looply-accent-border: rgba(59, 130, 246, 0.36);
 }
 
 html[data-netlify-badge="true"] {
@@ -21,7 +47,7 @@ html[data-netlify-badge="true"] {
   }
 
   body {
-    font-family: 'Plus Jakarta Sans', 'Noto Sans Bengali', system-ui, -apple-system, sans-serif;
+    font-family: var(--font);
     line-height: 1.5;
   }
 
@@ -30,26 +56,81 @@ html[data-netlify-badge="true"] {
   }
 
   h1, h2, h3, .font-display {
-    font-family: 'Bricolage Grotesque', 'Plus Jakarta Sans', 'Noto Sans Bengali', system-ui, -apple-system, sans-serif;
+    font-family: var(--display);
   }
 
   .font-mono-tabular {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--looply-accent);
+    outline-offset: 2px;
+  }
+
+  .dark button:focus-visible,
+  .dark a:focus-visible,
+  .dark input:focus-visible,
+  .dark textarea:focus-visible,
+  .dark select:focus-visible {
+    outline: 2px solid var(--looply-accent-text);
+    outline-offset: 2px;
+  }
+}
+
+/* Afterglow Glassmorphism Surfaces */
+.glass-panel {
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(20px) saturate(135%);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
+.dark .glass-panel {
+  background: rgba(21, 22, 27, 0.78);
+  backdrop-filter: blur(22px) saturate(135%);
+  -webkit-backdrop-filter: blur(22px) saturate(135%);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.glass-surface {
+  background: rgba(248, 250, 246, 0.82);
+  backdrop-filter: blur(18px) saturate(125%);
+  -webkit-backdrop-filter: blur(18px) saturate(125%);
+}
+
+.dark .glass-surface {
+  background: rgba(25, 26, 31, 0.72);
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.dark .glass-card {
+  background: rgba(28, 29, 36, 0.72);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 
 .mobile-sheet-safe {
   padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
 }
 
-/* Scrollable chat composer container: keeps content scrollable and aligns toolbar beside bottom-right Netlify badge */
+/* Chat composer container: overflow visible so upward Photo/source popovers never clip */
 .chat-composer-container {
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  max-height: 45dvh;
+  overflow: visible;
+  position: relative;
+  z-index: 25;
   padding-bottom: max(6px, env(safe-area-inset-bottom, 0px));
 }
 
@@ -87,12 +168,12 @@ html[data-netlify-badge="true"] {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
+  background: rgba(119, 119, 128, 0.34);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.55);
+  background: rgba(166, 164, 173, 0.52);
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -102,5 +183,15 @@ html[data-netlify-badge="true"] {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 
 

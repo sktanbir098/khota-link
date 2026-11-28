@@ -277,16 +277,16 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
         ];
 
   return (
-    <div className="flex-1 min-h-0 min-w-0 flex flex-col h-full bg-white dark:bg-slate-950 overflow-hidden">
+    <div className="flex-1 min-h-0 min-w-0 flex flex-col h-full bg-[#f8f9f6]/90 dark:bg-[#191a1f]/90 backdrop-blur-xl overflow-hidden">
       {/* Header with Custom Animated Gemini Logo */}
-      <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200/80 dark:border-[#2b2c33] flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           {onClose && (
             <button
               type="button"
               onClick={onClose}
               aria-label={t(lang, 'backBtn')}
-              className="min-h-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-transparent hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold shrink-0 transition-colors"
+              className="min-h-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-[#202127] border border-transparent hover:bg-slate-200 dark:hover:bg-[#2a2b32] text-slate-700 dark:text-[#f4f2f0] text-xs font-semibold shrink-0 transition-colors"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">{t(lang, 'backBtn')}</span>
@@ -295,15 +295,15 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
           <GeminiLogo variant="badge" size={22} animate={loading} />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
                 {t(lang, 'geminiAssistantTitle')}
               </h2>
-              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 text-[10px] font-semibold">
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#eef8d8] dark:bg-[#30332a] text-[#3f6212] dark:text-[#d2f885] text-[10px] font-semibold">
                 <Zap className="w-2.5 h-2.5" />
                 {t(lang, 'geminiFastTag')}
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+            <p className="text-xs text-slate-500 dark:text-[#a6a4ad] truncate">
               {modelChoice === 'gemini-3.1-flash-lite'
                 ? 'Ultra-Fast Live Streaming'
                 : 'Balanced Smart Streaming'}
@@ -316,7 +316,7 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
             aria-label="Chatbot Role"
             value={rolePreset}
             onChange={(e) => setRolePreset(e.target.value as RolePreset)}
-            className="min-h-[36px] px-2.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            className="min-h-[36px] px-2.5 rounded-xl bg-slate-100 dark:bg-[#202127] border border-slate-200 dark:border-[#2b2c33] text-xs font-medium text-slate-700 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
           >
             <option value="assistant">General Assistant</option>
             <option value="translator">Bangla / English Helper</option>
@@ -327,7 +327,7 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
             aria-label="Gemini Model"
             value={modelChoice}
             onChange={(e) => setModelChoice(e.target.value as ModelChoice)}
-            className="min-h-[36px] px-2.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            className="min-h-[36px] px-2.5 rounded-xl bg-slate-100 dark:bg-[#202127] border border-slate-200 dark:border-[#2b2c33] text-xs font-medium text-slate-700 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
           >
             <option value="gemini-3.1-flash-lite">Ultra Fast (Flash Lite)</option>
             <option value="gemini-4-hydrogen">Balanced (Hydrogen)</option>
@@ -337,7 +337,7 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
             type="button"
             onClick={resetChat}
             title="Reset conversation"
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-[#2b2c33] text-slate-600 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#202127]"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -347,7 +347,7 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
               type="button"
               onClick={onClose}
               aria-label="Close Gemini panel"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-900"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#202127]"
             >
               <X className="w-5 h-5" />
             </button>
@@ -357,7 +357,7 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
 
       {/* Scrollable Thread + Up/Down Arrow Controls */}
       <div className="relative flex-1 flex flex-col overflow-hidden min-h-0">
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 sm:px-6 pr-14 sm:pr-16 py-5 space-y-4 bg-slate-50/50 dark:bg-slate-950">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 sm:px-6 pr-14 sm:pr-16 py-5 space-y-4 bg-[#f3f4f0]/60 dark:bg-[#15161b]/55">
         {turns.map((turn) => {
           const aggregated: AggregatedReaction[] = Object.entries(turn.reactions || {}).map(
             ([emoji, count]) => ({
@@ -462,13 +462,13 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
 
       {/* Quick Prompt Chips when fresh */}
       {turns.length <= 1 && (
-        <div className="px-4 sm:px-6 pb-2 flex flex-wrap gap-2 bg-slate-50/50 dark:bg-slate-950">
+        <div className="px-4 sm:px-6 pb-2 flex flex-wrap gap-2 bg-[#f3f4f0]/60 dark:bg-[#15161b]/55">
           {suggestions.map((suggestion) => (
             <button
               key={suggestion}
               type="button"
               onClick={() => handleSend(undefined, suggestion)}
-              className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500 text-xs text-slate-700 dark:text-slate-300 transition-colors"
+              className="px-3 py-1.5 rounded-xl bg-white/90 dark:bg-[#202127] border border-slate-200 dark:border-[#2b2c33] hover:border-[#3f6212] dark:hover:border-[#d2f885] text-xs text-slate-700 dark:text-[#e6e5e7] transition-colors"
             >
               {suggestion}
             </button>
@@ -491,7 +491,7 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
 
       {/* Composer with Stop & Streaming Feedback */}
       <div
-        className={`border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 shrink-0 chat-composer-container${
+        className={`border-t border-slate-200/80 dark:border-[#2b2c33] bg-white/85 dark:bg-[#191a1f]/90 backdrop-blur-md shrink-0 chat-composer-container${
           hasNetlifyBadge ? ' has-netlify-badge pb-[52px]' : ''
         }`}
       >
@@ -507,14 +507,14 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
             placeholder={
               lang === 'bn' ? 'Gemini কে যেকোনো প্রশ্ন করুন...' : 'Ask Gemini anything...'
             }
-            className="flex-1 min-h-[44px] px-4 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+            className="flex-1 min-h-[44px] px-4 rounded-xl bg-slate-100 dark:bg-[#25262c] border border-slate-200 dark:border-[#34353c] text-sm text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
           />
           {loading ? (
             <motion.button
               type="button"
               whileTap={{ scale: 0.92 }}
               onClick={stopGeneration}
-              className="min-h-[44px] px-4 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium flex items-center gap-2 whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-4 rounded-xl bg-slate-900 dark:bg-[#f4f2f0] text-white dark:text-[#15161b] text-sm font-medium flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
               <span className="hidden sm:inline">{t(lang, 'stopGenerating')}</span>
@@ -524,7 +524,7 @@ export const GeminiChatPanel: React.FC<Props> = ({ lang, userName, onClose }) =>
               type="submit"
               whileTap={{ scale: 0.92 }}
               disabled={!input.trim()}
-              className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-medium flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-40 text-white dark:text-[#1d2814] text-sm font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
             >
               <motion.span
                 key={sendPulseKey}
