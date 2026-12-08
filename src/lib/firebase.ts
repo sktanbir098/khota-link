@@ -1,8 +1,14 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  setPersistence,
   signInWithPopup,
   signInWithRedirect,
 } from 'firebase/auth';
@@ -17,8 +23,27 @@ import {
   persistentSingleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getNativeOtaInfo } from './wifiLan';
 
-const app = initializeApp(firebaseConfig);
+const TAB_ISOLATED_AUTH_KEY = 'kl_tab_isolated_auth';
+
+function detectInitialTabIsolation(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('isolated') === '1') {
+      sessionStorage.setItem(TAB_ISOLATED_AUTH_KEY, '1');
+      return true;
+    }
+    return sessionStorage.getItem(TAB_ISOLATED_AUTH_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+const initialTabIsolated = detectInitialTabIsolation();
+
+export const app = initializeApp(firebaseConfig);
 const firestoreDatabaseId =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-2cdc5e94-3259-4c61-9dd7-75f694782264';
@@ -49,8 +74,64 @@ function createFirestoreInstance() {
   }
 }
 
+function createAuthInstance() {
+  try {
+    return initializeAuth(app, {
+      persistence: initialTabIsolated
+        ? browserSessionPersistence
+        : [indexedDBLocalPersistence, browserLocalPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    const fallbackAuth = getAuth(app);
+    if (initialTabIsolated) {
+      void setPersistence(fallbackAuth, browserSessionPersistence).catch(() => {});
+    }
+    return fallbackAuth;
+  }
+}
+
 export const db = createFirestoreInstance();
-export const auth = getAuth(app);
+export const auth = createAuthInstance();
+
+export function isTabIsolatedAuth(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return sessionStorage.getItem(TAB_ISOLATED_AUTH_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function setTabIsolatedAuth(enabled: boolean): Promise<void> {
+  if (typeof window !== 'undefined') {
+    try {
+      if (enabled) {
+        sessionStorage.setItem(TAB_ISOLATED_AUTH_KEY, '1');
+      } else {
+        sessionStorage.removeItem(TAB_ISOLATED_AUTH_KEY);
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }
+  try {
+    await setPersistence(auth, enabled ? browserSessionPersistence : browserLocalPersistence);
+  } catch {
+    // Ignore persistence switch errors in restricted environments
+  }
+}
+
+export function buildIsolatedTabUrl(): string {
+  if (typeof window === 'undefined') return '/?isolated=1';
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('isolated', '1');
+    return url.toString();
+  } catch {
+    return '/?isolated=1';
+  }
+}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -382,9 +463,45 @@ export function buildGmailWebComposeUrl(params: {
   return `https://mail.google.com/mail/?${query.toString()}`;
 }
 
+export function buildMobileMailtoUrl(params: {
+  to: string;
+  senderName: string;
+  messagePreview: string;
+  appUrl: string;
+  isBangla?: boolean;
+}): string {
+  const { subject, body } = buildGmailAlertContent(params);
+  const cleanTo = params.to.trim().toLowerCase();
+  const q = new URLSearchParams({
+    subject,
+    body: body.replace(/\r\n/g, '\n'),
+  });
+  return `mailto:${encodeURIComponent(cleanTo)}?${q.toString().replace(/\+/g, '%20')}`;
+}
+
+export function isMobileOrWebViewClient(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const ota = getNativeOtaInfo();
+  if (ota.isNativeApk) return true;
+  if (/Android|iPhone|iPad|iPod|Mobile|wv\b/i.test(ua)) return true;
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
+    return true;
+  }
+  return false;
+}
+
 export function getApiBaseUrl(): string {
   const raw = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '';
-  return raw.trim().replace(/\/+$/, '');
+  const cleaned = raw.trim().replace(/\/+$/, '');
+  if (cleaned) return cleaned;
+  if (typeof window !== 'undefined') {
+    const ota = getNativeOtaInfo();
+    if (ota.isNativeApk && ota.syncUrl && /^https?:\/\//i.test(ota.syncUrl)) {
+      return ota.syncUrl.replace(/\/+$/, '');
+    }
+  }
+  return '';
 }
 
 export async function checkOfficialMailerStatus(): Promise<boolean> {
@@ -415,7 +532,7 @@ export async function sendGmailAlertEmail(params: {
   messagePreview: string;
   appUrl: string;
   isBangla?: boolean;
-}): Promise<{ mode: 'official' | 'gmail-oauth' }> {
+}): Promise<{ mode: 'official' | 'gmail-oauth' | 'mailto'; mailtoUrl?: string }> {
   const toEmail = params.to.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
     throw new Error(
@@ -451,11 +568,9 @@ export async function sendGmailAlertEmail(params: {
         configured?: boolean;
         error?: string;
       };
-      // If server mailer IS configured but failed for another reason (e.g. bad recipient), surface it
       if (apiJson.configured === true && apiRes.status >= 400 && apiRes.status !== 404) {
         throw new Error(apiJson.error || 'Unable to send official email alert.');
       }
-      // If configured === false or 404 (static Netlify Drop), fall through to client Gmail API below
     } catch (err) {
       if (
         err instanceof Error &&
@@ -464,7 +579,6 @@ export async function sendGmailAlertEmail(params: {
         !err.message.includes('NetworkError') &&
         !err.message.includes('not configured')
       ) {
-        // Re-throw explicit server error when server was reached and configured
         if (err.message.includes('Invalid recipient') || err.message.includes('Unable to send official')) {
           throw err;
         }
@@ -472,24 +586,41 @@ export async function sendGmailAlertEmail(params: {
     }
   }
 
-  // 2. Fallback: Client-side Google Workspace Gmail API
+  // 2. Fallback: Client-side Google Workspace Gmail API (or zero-cost mobile mailto: Gmail App handoff)
+  const mailtoUrl = buildMobileMailtoUrl({
+    to: toEmail,
+    senderName: params.senderName,
+    messagePreview: params.messagePreview,
+    appUrl: params.appUrl,
+    isBangla: params.isBangla,
+  });
+
+  if (!cachedGmailAccessToken && isMobileOrWebViewClient()) {
+    // On mobile browsers / APK WebView, signInWithPopup is blocked or gated by OAuth test-user rules.
+    // Launching the device's Gmail/Mail app via mailto: works 100% free with zero extra cost or popups.
+    return { mode: 'mailto', mailtoUrl };
+  }
+
   let token: string;
   try {
     token = await authorizeGmailSend();
   } catch (authErr) {
+    if (isMobileOrWebViewClient()) {
+      return { mode: 'mailto', mailtoUrl };
+    }
     const rawMsg = authErr instanceof Error ? authErr.message : '';
     const code = (authErr as { code?: string })?.code || '';
     if (code === 'auth/popup-closed-by-user' || rawMsg.includes('popup-closed')) {
       throw new Error(
         params.isBangla
-          ? 'Google ভেরিফিকেশন পপআপ বন্ধ করা হয়েছে — নিচের "Gmail অ্যাপে সরাসরি পাঠান" বাটন দিয়ে সাথে সাথেই পাঠাতে পারেন।'
-          : 'Google sign-in popup was closed. Tap "Send via Gmail" below to send directly.'
+          ? 'Google ভেরিফিকেশন পপআপ বন্ধ করা হয়েছে — নিচের "Gmail অ্যাপ খুলুন (ফ্রি)" বা "Gmail ওয়েব" দিয়ে সাথে সাথেই পাঠান।'
+          : 'Google sign-in popup was closed. Tap "Open Gmail App (Free)" or "Gmail Web" below.'
       );
     }
     throw new Error(
       params.isBangla
-        ? '১-ক্লিক সার্ভার মেইলার এখনো সেটআপ নেই — নিচের "Gmail অ্যাপে সরাসরি পাঠান" বাটনে ক্লিক করে এখনই পাঠান।'
-        : '1-click official mailer is not active yet — tap "Send via Gmail" below to send right away.'
+        ? 'সার্ভার মেইলার চালু না থাকায় নিচের "Gmail অ্যাপ খুলুন (ফ্রি)" বা "Gmail ওয়েব" বাটন দিয়ে ১-ট্যাপে পাঠান।'
+        : 'Free 1-tap option ready: tap "Open Gmail App (Free)" or "Gmail Web" below.'
     );
   }
 

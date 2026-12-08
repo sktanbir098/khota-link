@@ -12,13 +12,12 @@ import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   ArrowDown,
   ArrowLeft,
-  ArrowUp,
+  AudioLines,
   Ban,
   Bell,
   BellOff,
   BellRing,
   Bluetooth,
-  Calendar,
   Camera,
   Check,
   Copy,
@@ -37,7 +36,6 @@ import {
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
-  Mic,
   Moon,
   PanelRight,
   Paperclip,
@@ -45,13 +43,13 @@ import {
   PhoneCall,
   Pin,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Settings,
   Share2,
   ShieldCheck,
   Smile,
-  Sparkles,
   Square,
   Sun,
   Trash2,
@@ -69,8 +67,6 @@ import { BluetoothNearbyPanel } from './components/BluetoothNearbyPanel';
 import { ActiveCallSession, CallOverlay } from './components/CallOverlay';
 import { CameraCaptureModal } from './components/CameraCaptureModal';
 import { ConnectModal } from './components/ConnectModal';
-import { GeminiChatPanel } from './components/GeminiChatPanel';
-import { GeminiLogo } from './components/GeminiLogo';
 import { LoopLyLogo, LaunchSplash } from './components/LoopLyLogo';
 import { LegalPolicyModal, PolicyTab } from './components/LegalPolicyModal';
 import { AggregatedReaction, MessageBubble } from './components/MessageBubble';
@@ -81,13 +77,20 @@ import { ReportUserModal } from './components/ReportUserModal';
 import { SandDissolveHandle, SandDissolveOverlay } from './components/SandDissolveOverlay';
 import { STATUS_GRADIENTS, StatusModal } from './components/StatusModal';
 import { UserAvatar } from './components/UserAvatar';
-import { useOnlineStatus } from './hooks/usePWA';
+import { VersionSyncOverlay } from './components/VersionSyncOverlay';
+import { useOnlineStatus, usePWAInstall } from './hooks/usePWA';
 import {
   AccentThemeConfig,
   applyAccentCssVariables,
   loadAccentTheme,
   saveAccentTheme,
 } from './lib/accentTheme';
+import {
+  applyWallpaperCssVariables,
+  ChatWallpaperConfig,
+  loadChatWallpaper,
+  saveChatWallpaper,
+} from './lib/chatWallpaper';
 import { getAppLockConfig, isAppLockEnabled } from './lib/appLock';
 import { formatFileSize, prepareAttachment, triggerFileDownload } from './lib/attachments';
 import { decryptVaultJson, encryptVaultJson } from './lib/cryptoVault';
@@ -107,6 +110,7 @@ import {
   joinChatByInviteCode,
   markChatMessagesDelivered,
   markChatMessagesSeen,
+  removeMyChatPushTokens,
   resolveChunkedAttachment,
   saveAgeVerification,
   searchUserProfiles,
@@ -124,6 +128,7 @@ import {
   subscribeUserChats,
   subscribeUserProfiles,
   syncMyChatParticipantEmail,
+  syncMyChatPushTokens,
   toggleMessageReaction,
   updateBlockedUsers,
   updatePinnedChats,
@@ -132,16 +137,30 @@ import {
 import {
   auth,
   buildGmailWebComposeUrl,
+  buildIsolatedTabUrl,
+  buildMobileMailtoUrl,
   captureGmailTokenFromCredential,
   checkOfficialMailerStatus,
   clearGmailAccessToken,
   googleProvider,
+  isTabIsolatedAuth,
   maskEmail,
   resolvePeerMaskedHint,
   sendGmailAlertEmail,
+  setTabIsolatedAuth,
 } from './lib/firebase';
 import { useFloatingBadgeClearance } from './lib/floatingBadge';
 import { isRtlLanguage, normalizeAppLanguage, t } from './lib/i18n';
+import {
+  buildPushMessagePreview,
+  dispatchDevicePushNotification,
+  PushSubscriptionDetails,
+  sendServerTestPush,
+  startPushSocketListener,
+  syncDirectPushSubscriptionObject,
+  syncPushSubscriptionWithServer,
+  unregisterPushSubscriptionOnSignOut,
+} from './lib/pushNotifications';
 import { buildInviteShareUrl, getPublicAppOrigin } from './lib/shareLink';
 import {
   getNotificationPermission,
@@ -154,7 +173,18 @@ import {
   setSoundEnabled,
   showBackgroundNotification,
   unlockAudioNow,
+  updateAppBadge,
 } from './lib/sound';
+import {
+  AppUpdateInfo,
+  checkAppUpdateAvailable,
+  dismissUpdateReminderForVersion,
+  getRunningAppVersion,
+  isUpdateReminderDismissed,
+  performInAppVersionSync,
+  VersionSyncProgress,
+} from './lib/versionSync';
+import { getLoopLyBridge, isNativeApkRuntime } from './lib/wifiLan';
 import {
   generateCallId,
   subscribeCallHistory,
@@ -292,56 +322,26 @@ function formatFullDateTime(
 
 const PENDING_AGE_STORAGE_KEY = 'kl_pending_age_v1';
 
-function calculateAgeFromDob(dobStr: string): { age: number; birthYear: number } | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dobStr.trim());
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) return null;
-  const dob = new Date(year, month - 1, day);
-  if (
-    Number.isNaN(dob.getTime()) ||
-    dob.getFullYear() !== year ||
-    dob.getMonth() !== month - 1 ||
-    dob.getDate() !== day
-  ) {
-    return null;
-  }
-  const now = new Date();
-  if (dob.getTime() > now.getTime()) return null;
-  let age = now.getFullYear() - year;
-  const monthDiff = now.getMonth() - (month - 1);
-  if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < day)) {
-    age -= 1;
-  }
-  return { age, birthYear: year };
-}
-
 function isEmbeddedAndroidWebView(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
   return (
     /; wv\b/i.test(ua) ||
     /\b(FBAN|FBAV|Instagram|Line|MicroMessenger|WebView|wv)\b/i.test(ua) ||
+    Boolean((window as unknown as { LoopLyAndroid?: unknown; Capacitor?: unknown; Android?: unknown }).LoopLyAndroid) ||
     Boolean((window as unknown as { Capacitor?: unknown; Android?: unknown }).Capacitor) ||
     Boolean((window as unknown as { Android?: unknown }).Android)
   );
 }
 
-function readPendingAgeOption(): { birthYear: number; ageVerified18Plus: true } | undefined {
+function readPendingAgeOption(): { ageVerified18Plus: true } | undefined {
   if (typeof window === 'undefined') return undefined;
   try {
     const raw = sessionStorage.getItem(PENDING_AGE_STORAGE_KEY);
     if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as { birthYear?: number; ageVerified18Plus?: boolean };
-    if (
-      parsed &&
-      parsed.ageVerified18Plus === true &&
-      typeof parsed.birthYear === 'number' &&
-      parsed.birthYear >= 1900
-    ) {
-      return { birthYear: Math.trunc(parsed.birthYear), ageVerified18Plus: true };
+    const parsed = JSON.parse(raw) as { ageVerified18Plus?: boolean };
+    if (parsed && parsed.ageVerified18Plus === true) {
+      return { ageVerified18Plus: true };
     }
   } catch {
     // Ignore storage read failure
@@ -361,6 +361,7 @@ export default function App() {
     return 'dark';
   });
   const [accentTheme, setAccentTheme] = useState<AccentThemeConfig>(() => loadAccentTheme());
+  const [chatWallpaper, setChatWallpaper] = useState<ChatWallpaperConfig>(() => loadChatWallpaper());
   const [lang, setLang] = useState<AppLanguage>(() => {
     if (typeof window === 'undefined') return 'en';
     return normalizeAppLanguage(localStorage.getItem('kl_lang'));
@@ -384,13 +385,14 @@ export default function App() {
   const [agreePrivacy, setAgreePrivacy] = useState(false);
   const [agreeSecurity, setAgreeSecurity] = useState(false);
   const [consentFlash, setConsentFlash] = useState(false);
-  const [dobInput, setDobInput] = useState('');
+  const [age18Confirmed, setAge18Confirmed] = useState(false);
   const [underageError, setUnderageError] = useState('');
-  const [ageModalDob, setAgeModalDob] = useState('');
+  const [ageModalConfirmed, setAgeModalConfirmed] = useState(false);
   const [ageModalError, setAgeModalError] = useState('');
-  const [under18Blocked, setUnder18Blocked] = useState(false);
   const [savingAge, setSavingAge] = useState(false);
+  const [tabIsolatedAuth, setTabIsolatedAuthState] = useState<boolean>(() => isTabIsolatedAuth());
   const isOnline = useOnlineStatus();
+  const { isInstalled: isAppInstalled } = usePWAInstall();
   const hasNetlifyBadge = useFloatingBadgeClearance();
   const sandDissolveRef = useRef<SandDissolveHandle | null>(null);
 
@@ -406,10 +408,15 @@ export default function App() {
   const [incomingBanner, setIncomingBanner] = useState<{
     chatId: string;
     senderName: string;
+    senderPhoto?: string;
     text: string;
   } | null>(null);
   const [reactions, setReactions] = useState<MessageReaction[]>([]);
-  const [typingStatuses, setTypingStatuses] = useState<TypingStatus[]>([]);
+  const [typingByChatId, setTypingByChatId] = useState<Record<string, TypingStatus[]>>({});
+  const typingStatuses = useMemo(
+    () => (activeChatId ? typingByChatId[activeChatId] || [] : []),
+    [typingByChatId, activeChatId]
+  );
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [messageInput, setMessageInput] = useState('');
   const [sendPulseKey, setSendPulseKey] = useState(0);
@@ -432,13 +439,18 @@ export default function App() {
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [voiceRecordSeconds, setVoiceRecordSeconds] = useState(0);
   const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voiceWaveform, setVoiceWaveform] = useState<number[]>(() => Array(24).fill(0.18));
+  const [voiceWaveform, setVoiceWaveform] = useState<number[]>(() => Array(28).fill(0.08));
+  const [voicePeakLevel, setVoicePeakLevel] = useState(0);
 
   // Statuses & Notification state
   const [statuses, setStatuses] = useState<UserStatus[]>([]);
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermission()
   );
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState(false);
+  const [pushRegistered, setPushRegistered] = useState(false);
+  const [pushSyncing, setPushSyncing] = useState(false);
+  const [pushToast, setPushToast] = useState('');
 
   // Navigation & filters
   const [filterTab, setFilterTab] = useState<'all' | 'unread' | 'gmail' | 'nearby'>('all');
@@ -446,7 +458,7 @@ export default function App() {
   const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
   const [inChatSearchQuery, setInChatSearchQuery] = useState('');
   const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
-  const [workspaceView, setWorkspaceView] = useState<'hub' | 'chat' | 'bluetooth' | 'gemini'>('hub');
+  const [workspaceView, setWorkspaceView] = useState<'hub' | 'chat' | 'bluetooth'>('hub');
   const [officialMailerReady, setOfficialMailerReady] = useState<boolean | null>(null);
   const [pendingEmailsByChat, setPendingEmailsByChat] = useState<Record<string, string>>({});
   const [peerEmailsByChat, setPeerEmailsByChat] = useState<Record<string, string>>({});
@@ -500,7 +512,7 @@ export default function App() {
     error: string;
   } | null>(null);
   const [gmailToast, setGmailToast] = useState('');
-  const [btInitialMode, setBtInitialMode] = useState<'bluetooth' | 'nearby'>('bluetooth');
+  const [btInitialMode, setBtInitialMode] = useState<'wifi' | 'bluetooth' | 'nearby'>('wifi');
   const [guestBluetoothOpen, setGuestBluetoothOpen] = useState(() => {
     if (typeof window === 'undefined') return false;
     return Boolean(new URLSearchParams(window.location.search).get('offline'));
@@ -567,8 +579,18 @@ export default function App() {
     if (typeof window === 'undefined') return '';
     return new URLSearchParams(window.location.search).get('chat') || '';
   });
+  const [deepQuickReply, setDeepQuickReply] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('quickReply') || '';
+  });
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
   const [copiedAppLink, setCopiedAppLink] = useState(false);
+  const [pendingAppUpdate, setPendingAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [versionSyncOpen, setVersionSyncOpen] = useState(false);
+  const [versionSyncProgress, setVersionSyncProgress] = useState<VersionSyncProgress>({
+    phase: 'checking',
+    percent: 18,
+  });
 
   const [showNewMsgBtn, setShowNewMsgBtn] = useState(false);
   const [unseenScrollCount, setUnseenScrollCount] = useState(0);
@@ -588,6 +610,7 @@ export default function App() {
     lastId: null,
   });
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoMenuRef = useRef<HTMLDivElement>(null);
   const notifContainerRef = useRef<HTMLDivElement>(null);
@@ -602,6 +625,16 @@ export default function App() {
   const mutedChatIdsRef = useRef<string[]>(mutedChatIds);
   const mutedSoundChatIdsRef = useRef<string[]>(mutedSoundChatIds);
   const langRef = useRef<AppLanguage>(lang);
+  const peerProfilesRef = useRef<Record<string, UserPublicProfile>>({});
+  const openChatRef = useRef<(chatId: string) => void>(() => {});
+  const chatsRef = useRef<ChatRoom[]>([]);
+  const firebaseUserRef = useRef<User | null>(null);
+  const publicProfileRef = useRef<UserPublicProfile | null>(null);
+  const pushToastTimerRef = useRef<number | null>(null);
+  const pushDetailsRef = useRef<PushSubscriptionDetails | null>(null);
+  const handlePushSubChangedRef = useRef<(sub: PushSubscriptionJSON) => Promise<void>>(async () => {});
+  const sendQuickReplyRef = useRef<(chatId: string, text: string) => Promise<void>>(async () => {});
+  const startInAppVersionSyncRef = useRef<(forceRefresh?: boolean) => Promise<void>>(async () => {});
   const offlinePromptCooldownRef = useRef<Map<string, number>>(new Map());
   const chatsInitializedRef = useRef(false);
   const prevChatTimeRef = useRef<Map<string, number>>(new Map());
@@ -617,21 +650,359 @@ export default function App() {
   const voiceAnalyserRef = useRef<AnalyserNode | null>(null);
   const voiceAnimFrameRef = useRef<number | null>(null);
   const voiceWaveLastTickRef = useRef<number>(0);
+  const voiceLoudnessHistoryRef = useRef<number[]>(Array(28).fill(0.08));
+
+  const startInAppVersionSync = useCallback(async (forceRefresh = false) => {
+    setVersionSyncOpen(true);
+    setVersionSyncProgress({ phase: 'checking', percent: 18 });
+    const result = await performInAppVersionSync((p) => {
+      setVersionSyncProgress(p);
+    }, forceRefresh);
+    if (result.status === 'uptodate' || result.status === 'updated') {
+      setPendingAppUpdate(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    startInAppVersionSyncRef.current = startInAppVersionSync;
+  }, [startInAppVersionSync]);
 
   useEffect(() => {
     initAudioUnlock();
     void registerServiceWorker();
     void checkOfficialMailerStatus().then(setOfficialMailerReady);
+
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('syncUpdate') === '1') {
+        sp.delete('syncUpdate');
+        const nextQuery = sp.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+        window.setTimeout(() => {
+          void startInAppVersionSyncRef.current(true);
+        }, 250);
+      }
+    }
+
+    const onOpenChatEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ chatId?: string }>).detail;
+      if (detail?.chatId) {
+        openChatRef.current(detail.chatId);
+      }
+    };
+    const syncNotifPerm = () => {
+      setNotifPermission(getNotificationPermission());
+    };
+    window.addEventListener('looply:open-chat', onOpenChatEvent);
+    window.addEventListener('focus', syncNotifPerm);
+    document.addEventListener('visibilitychange', syncNotifPerm);
+
+    let removeSwListener: (() => void) | undefined;
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       const onSwMsg = (event: MessageEvent) => {
-        if (event.data && event.data.type === 'OPEN_CHAT' && event.data.chatId) {
-          setActiveChatId(event.data.chatId);
-          setWorkspaceView('chat');
+        const data = event.data as
+          | {
+              type?: string;
+              chatId?: string;
+              replyText?: string;
+              subscription?: PushSubscriptionJSON;
+              version?: string;
+              releaseNote?: string;
+              payload?: {
+                isAppUpdate?: boolean;
+                targetVersion?: string;
+                releaseNote?: string;
+              };
+            }
+          | undefined;
+        if (data?.type === 'PUSH_SUB_CHANGED' && data.subscription) {
+          void handlePushSubChangedRef.current(data.subscription);
+          return;
+        }
+        if (data?.type === 'OPEN_APP_UPDATE_SYNC') {
+          void startInAppVersionSyncRef.current(true);
+          return;
+        }
+        if (data?.type === 'PUSH_RECEIVED' && data.payload?.isAppUpdate) {
+          const targetVer = (data.payload.targetVersion || '').trim();
+          const currentVer = getRunningAppVersion();
+          if (
+            targetVer &&
+            targetVer !== currentVer &&
+            !isUpdateReminderDismissed(targetVer)
+          ) {
+            setPendingAppUpdate({
+              updateAvailable: true,
+              currentVersion: currentVer,
+              latestVersion: targetVer,
+              releaseNote: (data.payload.releaseNote || '').trim(),
+              updatedAt: Date.now(),
+            });
+          }
+          return;
+        }
+        if (!data?.chatId) return;
+        if (data.type === 'OPEN_CHAT') {
+          openChatRef.current(data.chatId);
+        } else if (data.type === 'MARK_CHAT_READ') {
+          const readChatId = data.chatId;
+          setUnreadChatIds((prev) => {
+            if (!prev.has(readChatId)) return prev;
+            const next = new Set(prev);
+            next.delete(readChatId);
+            return next;
+          });
+        } else if (data.type === 'QUICK_REPLY' && data.replyText?.trim()) {
+          void sendQuickReplyRef.current(data.chatId, data.replyText.trim());
         }
       };
       navigator.serviceWorker.addEventListener('message', onSwMsg);
-      return () => navigator.serviceWorker.removeEventListener('message', onSwMsg);
+      removeSwListener = () => navigator.serviceWorker.removeEventListener('message', onSwMsg);
     }
+
+    return () => {
+      window.removeEventListener('looply:open-chat', onOpenChatEvent);
+      window.removeEventListener('focus', syncNotifPerm);
+      document.removeEventListener('visibilitychange', syncNotifPerm);
+      removeSwListener?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const runUpdateCheck = () => {
+      void checkAppUpdateAvailable().then((info) => {
+        if (cancelled) return;
+        if (info.updateAvailable && !isUpdateReminderDismissed(info.latestVersion)) {
+          setPendingAppUpdate(info);
+        } else if (!info.updateAvailable) {
+          setPendingAppUpdate(null);
+        }
+      });
+    };
+
+    runUpdateCheck();
+    const onFocusCheck = () => runUpdateCheck();
+    const onVisibilityCheck = () => {
+      if (document.visibilityState === 'visible') {
+        runUpdateCheck();
+      }
+    };
+    const onOnlineCheck = () => runUpdateCheck();
+    const timer = window.setInterval(runUpdateCheck, 240_000);
+
+    window.addEventListener('focus', onFocusCheck);
+    document.addEventListener('visibilitychange', onVisibilityCheck);
+    window.addEventListener('online', onOnlineCheck);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocusCheck);
+      document.removeEventListener('visibilitychange', onVisibilityCheck);
+      window.removeEventListener('online', onOnlineCheck);
+    };
+  }, []);
+
+  useEffect(() => {
+    chatsRef.current = chats;
+  }, [chats]);
+
+  useEffect(() => {
+    firebaseUserRef.current = firebaseUser;
+  }, [firebaseUser]);
+
+  useEffect(() => {
+    publicProfileRef.current = publicProfile;
+  }, [publicProfile]);
+
+  useEffect(() => {
+    sendQuickReplyRef.current = async (targetChatId: string, replyText: string) => {
+      const me = publicProfileRef.current;
+      const authUser = firebaseUserRef.current;
+      const chat = chatsRef.current.find((c) => c.id === targetChatId);
+      if (!me || !chat) {
+        openChatRef.current(targetChatId);
+        setMessageInput(replyText);
+        return;
+      }
+      const clientMsgId = createClientMessageId(chat.id);
+      await sendChatMessage({
+        chat,
+        sender: me,
+        text: replyText,
+        clientMessageId: clientMsgId,
+      });
+      setUnreadChatIds((prev) => {
+        if (!prev.has(targetChatId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetChatId);
+        return next;
+      });
+      if (authUser && chat.channel !== 'nearby') {
+        const recipients = chat.participantIds.filter((id) => id !== me.uid);
+        if (recipients.length > 0) {
+          void dispatchDevicePushNotification({
+            user: authUser,
+            chatId: chat.id,
+            recipientUids: recipients,
+            senderName: me.displayName,
+            senderPhoto: me.photoUrl,
+            messagePreview: buildPushMessagePreview({ text: replyText }),
+          });
+        }
+      }
+    };
+  }, []);
+
+  const syncPushDetailsToChats = useCallback(
+    (uid: string, details: PushSubscriptionDetails | null, chatList: ChatRoom[], force = false) => {
+      if (!uid || !details) return;
+      const targetChatIds = chatList.filter((c) => c.channel !== 'nearby').map((c) => c.id);
+      if (targetChatIds.length === 0) return;
+      void syncMyChatPushTokens({
+        chatIds: targetChatIds,
+        uid,
+        endpoint: details.endpoint,
+        p256dh: details.p256dh,
+        auth: details.auth,
+        platform: details.platform,
+        force,
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    handlePushSubChangedRef.current = async (sub: PushSubscriptionJSON) => {
+      const authUser = firebaseUserRef.current;
+      if (!authUser) return;
+      const res = await syncDirectPushSubscriptionObject(authUser, sub);
+      setPushRegistered(res.ok);
+      if (res.ok && res.details) {
+        pushDetailsRef.current = res.details;
+        syncPushDetailsToChats(authUser.uid, res.details, chatsRef.current, true);
+      }
+    };
+  }, [syncPushDetailsToChats]);
+
+  useEffect(() => {
+    if (!firebaseUser || !publicProfile) {
+      pushDetailsRef.current = null;
+      setPushRegistered(false);
+      return;
+    }
+
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    const syncPush = (forceChats = false) => {
+      if (getNotificationPermission() === 'granted' && !isNativeApkRuntime()) {
+        void syncPushSubscriptionWithServer(firebaseUser).then((res) => {
+          if (cancelled) return;
+          setPushRegistered(res.ok);
+          if (res.ok && res.details) {
+            pushDetailsRef.current = res.details;
+            syncPushDetailsToChats(firebaseUser.uid, res.details, chatsRef.current, forceChats);
+          } else if (!cancelled && retryTimer === null) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (!cancelled) syncPush(forceChats);
+            }, 3500);
+          }
+        });
+      }
+    };
+
+    syncPush(false);
+    const onFocusSync = () => syncPush(false);
+    const onVisibilitySync = () => {
+      if (document.visibilityState === 'visible') {
+        syncPush(false);
+      }
+    };
+    const onOnlineSync = () => syncPush(false);
+    const onControllerChange = () => syncPush(true);
+
+    window.addEventListener('focus', onFocusSync);
+    document.addEventListener('visibilitychange', onVisibilitySync);
+    window.addEventListener('online', onOnlineSync);
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+    }
+
+    const stopSocket = startPushSocketListener({
+      user: firebaseUser,
+      shouldNotifyInBackground: (payload) => {
+        if (payload.chatId && mutedChatIdsRef.current.includes(payload.chatId)) {
+          return false;
+        }
+        return (
+          document.hidden ||
+          !document.hasFocus() ||
+          workspaceViewRef.current !== 'chat' ||
+          activeChatIdRef.current !== payload.chatId
+        );
+      },
+      onAppUpdateAvailable: (update) => {
+        const latestVer = (update.version || '').trim();
+        if (!latestVer || isUpdateReminderDismissed(latestVer)) return;
+        const currentVer = getRunningAppVersion();
+        if (!currentVer || currentVer !== latestVer) {
+          setPendingAppUpdate({
+            updateAvailable: true,
+            currentVersion: currentVer,
+            latestVersion: latestVer,
+            releaseNote: (update.releaseNote || '').trim(),
+            updatedAt: update.updatedAt || Date.now(),
+          });
+        }
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      window.removeEventListener('focus', onFocusSync);
+      document.removeEventListener('visibilitychange', onVisibilitySync);
+      window.removeEventListener('online', onOnlineSync);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      }
+      stopSocket();
+    };
+  }, [firebaseUser, publicProfile?.uid, notifPermission, syncPushDetailsToChats]);
+
+  useEffect(() => {
+    if (!firebaseUser || !pushRegistered || !pushDetailsRef.current) return;
+    syncPushDetailsToChats(firebaseUser.uid, pushDetailsRef.current, chats, false);
+  }, [firebaseUser, pushRegistered, chats, syncPushDetailsToChats]);
+
+  useEffect(() => {
+    updateAppBadge(unreadChatIds.size);
+  }, [unreadChatIds.size]);
+
+  // Auto-sync native APK edits automatically in the background when connected
+  useEffect(() => {
+    if (!isNativeApkRuntime()) return;
+    let lastOtaCheckAt = 0;
+    const autoCheckOta = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastOtaCheckAt < 180_000) return;
+      lastOtaCheckAt = now;
+      getLoopLyBridge()?.checkOtaNow?.();
+    };
+    autoCheckOta();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') autoCheckOta();
+    };
+    window.addEventListener('online', autoCheckOta);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', autoCheckOta);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   useEffect(() => {
@@ -688,10 +1059,40 @@ export default function App() {
     setNotifPermission(res);
     if (res === 'granted') {
       void playSentPop();
+      if (firebaseUser) {
+        setPushSyncing(true);
+        try {
+          const pushSync = await syncPushSubscriptionWithServer(firebaseUser);
+          setPushRegistered(pushSync.ok);
+          if (pushSync.ok && pushSync.details) {
+            pushDetailsRef.current = pushSync.details;
+            syncPushDetailsToChats(firebaseUser.uid, pushSync.details, chatsRef.current, true);
+          }
+        } finally {
+          setPushSyncing(false);
+        }
+      }
     }
   };
 
-  const handleTestAlert = () => {
+  const handleRepairPushSync = async () => {
+    unlockAudioNow();
+    if (!firebaseUser) return;
+    setPushSyncing(true);
+    try {
+      const pushSync = await syncPushSubscriptionWithServer(firebaseUser);
+      setPushRegistered(pushSync.ok);
+      if (pushSync.ok && pushSync.details) {
+        pushDetailsRef.current = pushSync.details;
+        syncPushDetailsToChats(firebaseUser.uid, pushSync.details, chatsRef.current, true);
+        void playSentPop();
+      }
+    } finally {
+      setPushSyncing(false);
+    }
+  };
+
+  const handleTestAlert = async () => {
     unlockAudioNow();
     void playIncomingTone();
     const alertData = {
@@ -706,6 +1107,21 @@ export default function App() {
     bannerTimeoutRef.current = window.setTimeout(() => {
       setIncomingBanner(null);
     }, 4500);
+    setNotifOpen(false);
+    if (notifPermission === 'granted' && !isNativeApkRuntime() && firebaseUser) {
+      if (!pushRegistered) {
+        await handleRepairPushSync();
+      }
+      const res = await sendServerTestPush(firebaseUser);
+      if (res.sentCount > 0) {
+        setPushToast(t(lang, 'testRealPushSentToast'));
+        if (pushToastTimerRef.current !== null) {
+          window.clearTimeout(pushToastTimerRef.current);
+        }
+        pushToastTimerRef.current = window.setTimeout(() => setPushToast(''), 3200);
+        return;
+      }
+    }
     if (notifPermission === 'granted') {
       void showBackgroundNotification({
         title: alertData.senderName,
@@ -713,7 +1129,6 @@ export default function App() {
         chatId: alertData.chatId,
       });
     }
-    setNotifOpen(false);
   };
 
   useEffect(() => {
@@ -742,14 +1157,20 @@ export default function App() {
     localStorage.setItem('kl_theme', themeMode);
   }, [themeMode]);
 
-  // Apply dynamic Classic Blue / Afterglow / Custom color tokens to <html>
+  // Apply dynamic Classic Blue / Afterglow / Custom color tokens & chat wallpaper to <html>
   useLayoutEffect(() => {
     applyAccentCssVariables(accentTheme, themeMode === 'dark');
-  }, [accentTheme, themeMode]);
+    applyWallpaperCssVariables(chatWallpaper, themeMode === 'dark');
+  }, [accentTheme, chatWallpaper, themeMode]);
 
   const handleChangeAccentTheme = (next: AccentThemeConfig) => {
     setAccentTheme(next);
     saveAccentTheme(next);
+  };
+
+  const handleChangeChatWallpaper = (next: ChatWallpaperConfig) => {
+    setChatWallpaper(next);
+    saveChatWallpaper(next);
   };
 
   const handleSelectThemeMode = (mode: AppTheme) => {
@@ -1022,9 +1443,12 @@ export default function App() {
   // Auto-handle deep-linked invite or nearby room once signed in
   useEffect(() => {
     if (!publicProfile || handledDeepLinkRef.current) return;
+    const cleanUrl = isTabIsolatedAuth()
+      ? `${window.location.pathname}?isolated=1`
+      : window.location.pathname;
     if (deepInviteCode) {
       handledDeepLinkRef.current = true;
-      window.history.replaceState({}, '', window.location.pathname);
+      window.history.replaceState({}, '', cleanUrl);
       joinChatByInviteCode({
         currentUser: publicProfile,
         inviteCodeRaw: deepInviteCode,
@@ -1035,23 +1459,31 @@ export default function App() {
           setActiveChatId(chatId);
           setWorkspaceView('chat');
         })
-        .catch(() => {
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          if (msg.includes('own invite') || msg.includes('same account') || msg.includes('yourself')) {
+            setChatError(t(lang, 'sameAccountInviteWarning'));
+          }
           setConnectModalTab('invite');
           setConnectModalOpen(true);
         });
     } else if (deepNearbyCode || deepOfflineCode) {
       handledDeepLinkRef.current = true;
-      window.history.replaceState({}, '', window.location.pathname);
+      window.history.replaceState({}, '', cleanUrl);
       setBtInitialMode('nearby');
       setWorkspaceView('bluetooth');
     } else if (deepChatId) {
       handledDeepLinkRef.current = true;
-      window.history.replaceState({}, '', window.location.pathname);
+      window.history.replaceState({}, '', cleanUrl);
       setActiveChatId(deepChatId);
       setWorkspaceView('chat');
       setDeepChatId('');
+      if (deepQuickReply) {
+        setMessageInput(deepQuickReply);
+        setDeepQuickReply('');
+      }
     }
-  }, [publicProfile, deepInviteCode, deepNearbyCode, deepOfflineCode, deepChatId, chats]);
+  }, [publicProfile, deepInviteCode, deepNearbyCode, deepOfflineCode, deepChatId, deepQuickReply, chats, lang]);
 
   // Firebase Presence Heartbeat (updates lastSeenAt & onlineStatus in real time)
   useEffect(() => {
@@ -1109,6 +1541,10 @@ export default function App() {
   }, [chats, callHistory, publicProfile]);
 
   useEffect(() => {
+    peerProfilesRef.current = peerProfiles;
+  }, [peerProfiles]);
+
+  useEffect(() => {
     if (!peerUidsKey) {
       setPeerProfiles({});
       return;
@@ -1148,11 +1584,18 @@ export default function App() {
         peerPhoto: nextCall.callerPhoto,
         initialSession: nextCall,
       });
-      if (document.hidden && getNotificationPermission() === 'granted' && !mutedChatIdsRef.current.includes(nextCall.chatId)) {
+      if (
+        (document.hidden || !document.hasFocus()) &&
+        (isNativeApkRuntime() || getNotificationPermission() === 'granted') &&
+        !mutedChatIdsRef.current.includes(nextCall.chatId)
+      ) {
         void showBackgroundNotification({
           title: t(langRef.current, nextCall.mode === 'video' ? 'incomingVideoCall' : 'incomingVoiceCall'),
           body: `${nextCall.callerName}`,
           chatId: nextCall.chatId,
+          senderName: nextCall.callerName,
+          icon: nextCall.callerPhoto || undefined,
+          isCall: true,
         });
       }
     });
@@ -1178,7 +1621,7 @@ export default function App() {
       if (chatsInitializedRef.current) {
         let shouldChime = false;
         const newlyUnread: string[] = [];
-        let latestIncoming: { chatId: string; senderName: string; text: string } | null = null;
+        let latestIncoming: { chatId: string; senderName: string; senderPhoto?: string; text: string } | null = null;
 
         for (const c of list) {
           const ts = c.lastMessageAt?.toMillis?.() ?? 0;
@@ -1193,7 +1636,8 @@ export default function App() {
               const isViewingThisChat =
                 workspaceViewRef.current === 'chat' &&
                 activeChatIdRef.current === c.id &&
-                !document.hidden;
+                !document.hidden &&
+                document.hasFocus();
               const isMutedChat = mutedChatIdsRef.current.includes(c.id);
               const isSoundMutedChat = mutedSoundChatIdsRef.current.includes(c.id);
               if (!isViewingThisChat) {
@@ -1202,13 +1646,18 @@ export default function App() {
                   shouldChime = true;
                 }
                 if (!isMutedChat) {
+                  const senderProfile = c.lastMessageSenderId
+                    ? peerProfilesRef.current[c.lastMessageSenderId]
+                    : undefined;
                   const senderName =
-                    c.creatorId === publicProfile.uid
+                    senderProfile?.displayName ||
+                    (c.creatorId === publicProfile.uid
                       ? c.peerName || c.title
-                      : c.creatorName || c.title;
+                      : c.creatorName || c.title);
                   latestIncoming = {
                     chatId: c.id,
                     senderName,
+                    senderPhoto: senderProfile?.photoUrl || undefined,
                     text: c.lastMessageText,
                   };
                 }
@@ -1219,11 +1668,13 @@ export default function App() {
 
           if (shouldChime) void playIncomingTone();
           if (latestIncoming) {
-            if (document.hidden) {
+            if (document.hidden || !document.hasFocus()) {
               void showBackgroundNotification({
-                title: `${t(lang, 'newMsgFrom')} ${latestIncoming.senderName}`,
-                body: latestIncoming.text || t(lang, 'tapToOpen'),
+                title: `${t(langRef.current, 'newMsgFrom')} ${latestIncoming.senderName}`,
+                body: latestIncoming.text || t(langRef.current, 'tapToOpen'),
                 chatId: latestIncoming.chatId,
+                senderName: latestIncoming.senderName,
+                icon: latestIncoming.senderPhoto,
               });
             }
             setIncomingBanner(latestIncoming);
@@ -1263,7 +1714,6 @@ export default function App() {
     if (!activeChatId || !publicProfile) {
       setMessages([]);
       setReactions([]);
-      setTypingStatuses([]);
       return;
     }
     let initialSnapshotDelivered = false;
@@ -1338,10 +1788,6 @@ export default function App() {
       (errMsg) => setChatError(errMsg)
     );
     const unsubReacts = subscribeChatReactions(activeChatId, setReactions);
-    const unsubTyping = subscribeTypingStatus(activeChatId, (statuses) => {
-      setNowTick(Date.now());
-      setTypingStatuses(statuses);
-    });
 
     const unsubParticipantEmails = subscribeChatParticipantEmails(activeChatId, (emailsByUid) => {
       const peerEntry = Object.entries(emailsByUid).find(([uid]) => uid !== publicProfile.uid);
@@ -1361,7 +1807,6 @@ export default function App() {
     return () => {
       unsubMsgs();
       unsubReacts();
-      unsubTyping();
       unsubParticipantEmails();
       arrivalTimers.forEach((id) => window.clearTimeout(id));
       if (typingTimeoutRef.current !== null) {
@@ -1379,43 +1824,105 @@ export default function App() {
     };
   }, [activeChatId, publicProfile]);
 
-  // Automatically share own verified Gmail and pre-fetch peers' verified Gmails across all chats
+  // Subscribe to typing statuses across visible chats so main-page chat list shows "Typing..." live
+  const typingChatIdsKey = useMemo(() => {
+    if (!publicProfile) return '';
+    const ids = chats.slice(0, 20).map((c) => c.id);
+    if (activeChatId && !ids.includes(activeChatId)) {
+      ids.push(activeChatId);
+    }
+    return ids.join(',');
+  }, [chats, activeChatId, publicProfile]);
+
+  useEffect(() => {
+    if (!typingChatIdsKey || !publicProfile) {
+      setTypingByChatId({});
+      return;
+    }
+    const ids = typingChatIdsKey.split(',').filter(Boolean);
+    const unsubs = ids.map((cid) =>
+      subscribeTypingStatus(cid, (statuses) => {
+        setNowTick(Date.now());
+        setTypingByChatId((prev) => ({ ...prev, [cid]: statuses }));
+      })
+    );
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [typingChatIdsKey, publicProfile]);
+
+  // Automatically share own verified Gmail, claim pending Gmail chats, and sync peers' Gmails (mobile-resilient)
   useEffect(() => {
     const uid = publicProfile?.uid;
-    const email = privateInfo?.email;
-    if (!uid || chats.length === 0) return;
+    if (!uid) return;
 
-    if (email) {
-      chats.forEach((c) => {
-        if (c.participantIds.includes(uid)) {
-          void syncMyChatParticipantEmail({ chatId: c.id, uid, email });
-        }
-      });
-    }
+    const resolvedEmail = (
+      privateInfo?.email ||
+      firebaseUser?.email ||
+      firebaseUser?.providerData?.find((p) => Boolean(p?.email))?.email ||
+      auth.currentUser?.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
 
     let cancelled = false;
-    void fetchAllChatParticipantEmails(
-      chats.map((c) => c.id),
-      uid
-    ).then((detectedMap) => {
-      if (cancelled || Object.keys(detectedMap).length === 0) return;
-      setPeerEmailsByChat((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        Object.entries(detectedMap).forEach(([cid, peerEmail]) => {
-          if (!next[cid] && peerEmail) {
-            next[cid] = peerEmail;
-            changed = true;
+    const runGmailSync = () => {
+      if (cancelled) return;
+      const activeUser = firebaseUser || auth.currentUser;
+      if (activeUser && publicProfile && resolvedEmail) {
+        void claimPendingEmailChats({
+          user: activeUser,
+          currentUser: publicProfile,
+        }).catch(() => 0);
+      }
+
+      if (chats.length === 0) return;
+
+      if (resolvedEmail) {
+        chats.forEach((c) => {
+          if (c.participantIds.includes(uid)) {
+            void syncMyChatParticipantEmail({ chatId: c.id, uid, email: resolvedEmail });
           }
         });
-        return changed ? next : prev;
+      }
+
+      void fetchAllChatParticipantEmails(
+        chats.map((c) => c.id),
+        uid
+      ).then((detectedMap) => {
+        if (cancelled || Object.keys(detectedMap).length === 0) return;
+        setPeerEmailsByChat((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          Object.entries(detectedMap).forEach(([cid, peerEmail]) => {
+            if (peerEmail && next[cid] !== peerEmail) {
+              next[cid] = peerEmail;
+              changed = true;
+            }
+          });
+          return changed ? next : prev;
+        });
       });
-    });
+    };
+
+    runGmailSync();
+    const onVisibleOrOnline = () => {
+      if (document.visibilityState === 'visible') {
+        runGmailSync();
+      }
+    };
+    window.addEventListener('online', runGmailSync);
+    window.addEventListener('focus', runGmailSync);
+    document.addEventListener('visibilitychange', onVisibleOrOnline);
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', runGmailSync);
+      window.removeEventListener('focus', runGmailSync);
+      document.removeEventListener('visibilitychange', onVisibleOrOnline);
     };
-  }, [chats, publicProfile?.uid, privateInfo?.email]);
+  }, [chats, publicProfile, privateInfo?.email, firebaseUser]);
 
   // Mark incoming messages as Seen (green plane) only while actively viewing this chat and tab is visible
   useEffect(() => {
@@ -1453,25 +1960,42 @@ export default function App() {
     return unconfirmed.length > 0 ? [...messages, ...unconfirmed] : messages;
   }, [messages, optimisticByChat, activeChatId]);
 
+  const activeTypersByChatId = useMemo(() => {
+    const result: Record<string, TypingStatus[]> = {};
+    if (!publicProfile) return result;
+    for (const [cid, list] of Object.entries(typingByChatId)) {
+      const active = list.filter((s) => {
+        if (s.uid === publicProfile.uid || !s.isTyping) return false;
+        const updatedMs = s.updatedAt?.toMillis?.();
+        if (!updatedMs) return true;
+        return nowTick - updatedMs < 9000;
+      });
+      if (active.length > 0) {
+        result[cid] = active;
+      }
+    }
+    return result;
+  }, [typingByChatId, publicProfile, nowTick]);
+
   const activePeerTypers = useMemo(() => {
-    if (!publicProfile) return [];
-    return typingStatuses.filter((s) => {
-      if (s.uid === publicProfile.uid || !s.isTyping) return false;
-      const updatedMs = s.updatedAt?.toMillis?.();
-      if (!updatedMs) return true;
-      return nowTick - updatedMs < 9000;
-    });
-  }, [typingStatuses, publicProfile, nowTick]);
+    if (!activeChatId) return [];
+    return activeTypersByChatId[activeChatId] || [];
+  }, [activeTypersByChatId, activeChatId]);
+
+  const hasAnyPeerTyper = useMemo(
+    () => Object.keys(activeTypersByChatId).length > 0,
+    [activeTypersByChatId]
+  );
 
   // Periodically refresh "Last online" labels every 30s and expire typing indicators every 2s
   useEffect(() => {
     if (!publicProfile) return;
-    const ms = activePeerTypers.length > 0 ? 2000 : 30_000;
+    const ms = hasAnyPeerTyper ? 2000 : 30_000;
     const interval = window.setInterval(() => {
       setNowTick(Date.now());
     }, ms);
     return () => window.clearInterval(interval);
-  }, [publicProfile, activePeerTypers.length]);
+  }, [publicProfile, hasAnyPeerTyper]);
 
   const snapFeedToVeryBottom = useCallback(() => {
     const el = feedScrollRef.current;
@@ -1502,12 +2026,6 @@ export default function App() {
     },
     [activeChatId]
   );
-
-  const scrollFeedToTop = useCallback((smooth = true) => {
-    userScrolledUpInOpenRef.current = true;
-    pendingSnapBottomChatRef.current = null;
-    feedScrollRef.current?.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'auto' });
-  }, []);
 
   const scrollFeedToBottom = useCallback((smooth = true) => {
     isNearBottomRef.current = true;
@@ -1810,10 +2328,9 @@ export default function App() {
     [chats, unreadChatIds]
   );
 
-  const validatePreAuthRequirements = (): { birthYear: number; ageVerified18Plus: true } | null => {
-    const parsedDob = calculateAgeFromDob(dobInput);
-    if (!parsedDob || parsedDob.age < 18) {
-      setUnderageError(t(lang, 'age18RequiredError'));
+  const validatePreAuthRequirements = (): { ageVerified18Plus: true } | null => {
+    if (!age18Confirmed) {
+      setUnderageError(t(lang, 'age18TickError'));
       setConsentFlash(true);
       window.setTimeout(() => setConsentFlash(false), 550);
       return null;
@@ -1825,13 +2342,18 @@ export default function App() {
       window.setTimeout(() => setConsentFlash(false), 550);
       return null;
     }
-    const pendingOpt = { birthYear: parsedDob.birthYear, ageVerified18Plus: true as const };
+    const pendingOpt = { ageVerified18Plus: true as const };
     try {
       sessionStorage.setItem(PENDING_AGE_STORAGE_KEY, JSON.stringify(pendingOpt));
     } catch {
       // Ignore storage failure
     }
     return pendingOpt;
+  };
+
+  const handleToggleTabIsolatedAuth = async (next: boolean) => {
+    setTabIsolatedAuthState(next);
+    await setTabIsolatedAuth(next);
   };
 
   const handleGoogleRedirectSignIn = async () => {
@@ -1841,6 +2363,8 @@ export default function App() {
     setAuthError('');
     setAuthLoading(true);
     try {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      await setTabIsolatedAuth(tabIsolatedAuth);
       await signInWithRedirect(auth, googleProvider);
     } catch (err) {
       setAuthError(formatFriendlyError(err));
@@ -1855,6 +2379,8 @@ export default function App() {
     setAuthError('');
     setAuthLoading(true);
     try {
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      await setTabIsolatedAuth(tabIsolatedAuth);
       if (isEmbeddedAndroidWebView()) {
         await signInWithRedirect(auth, googleProvider);
         return;
@@ -1925,31 +2451,23 @@ export default function App() {
 
   const handleConfirmAgeModal = async () => {
     if (!publicProfile || savingAge) return;
-    const parsed = calculateAgeFromDob(ageModalDob);
-    if (!parsed) {
-      setAgeModalError(t(lang, 'age18RequiredError'));
-      return;
-    }
-    if (parsed.age < 18) {
-      setUnder18Blocked(true);
-      setAgeModalError(t(lang, 'age18RequiredError'));
+    if (!ageModalConfirmed) {
+      setAgeModalError(t(lang, 'age18TickError'));
       return;
     }
     setAgeModalError('');
     setSavingAge(true);
     try {
-      await saveAgeVerification({ uid: publicProfile.uid, birthYear: parsed.birthYear });
+      await saveAgeVerification({ uid: publicProfile.uid });
       setPrivateInfo((prev) =>
         prev
           ? {
               ...prev,
               ageVerified18Plus: true,
-              birthYear: parsed.birthYear,
             }
           : prev
       );
-      setUnder18Blocked(false);
-      setAgeModalDob('');
+      setAgeModalConfirmed(false);
     } catch (err) {
       setAgeModalError(formatFriendlyError(err));
     } finally {
@@ -1963,11 +2481,10 @@ export default function App() {
     setAgreeTerms(false);
     setAgreePrivacy(false);
     setAgreeSecurity(false);
-    setDobInput('');
+    setAge18Confirmed(false);
     setUnderageError('');
-    setAgeModalDob('');
+    setAgeModalConfirmed(false);
     setAgeModalError('');
-    setUnder18Blocked(false);
     setAuthError('');
     justSignedInUidRef.current = null;
     try {
@@ -1977,9 +2494,20 @@ export default function App() {
     }
     clearGmailAccessToken();
     if (publicProfile?.uid) {
+      await removeMyChatPushTokens({
+        chatIds: chats.filter((c) => c.channel !== 'nearby').map((c) => c.id),
+        uid: publicProfile.uid,
+      });
       await updateUserPresence(publicProfile.uid, 'offline');
     }
+    await unregisterPushSubscriptionOnSignOut(auth.currentUser);
+    pushDetailsRef.current = null;
+    setPushRegistered(false);
     await signOut(auth);
+  };
+
+  const handleSwitchAccount = async () => {
+    await handleSignOut();
   };
 
   const handleToggleBlockUid = async (targetUid: string, forceBlock?: boolean) => {
@@ -2126,7 +2654,9 @@ export default function App() {
       voiceStreamRef.current = null;
     }
     mediaRecorderRef.current = null;
-    setVoiceWaveform(Array(24).fill(0.18));
+    voiceLoudnessHistoryRef.current = Array(28).fill(0.08);
+    setVoiceWaveform(Array(28).fill(0.08));
+    setVoicePeakLevel(0);
   }, []);
 
   useEffect(() => {
@@ -2255,11 +2785,44 @@ export default function App() {
         onProgress: attachmentToSend ? (pct) => setUploadProgress(pct) : undefined,
       });
 
+      const recipientUids = targetChat.participantIds.filter((id) => id !== publicProfile.uid);
+      const previewText = buildPushMessagePreview({
+        text: textToSend,
+        attachmentType: attachmentToSend?.attachmentType,
+        attachmentMime: attachmentToSend?.attachmentMime,
+        attachmentName: attachmentToSend?.attachmentName,
+      });
+
+      let pushRes = { deliveredCount: 0, webPushCount: 0, wsCount: 0 };
+      if (firebaseUser && recipientUids.length > 0 && targetChat.channel !== 'nearby') {
+        pushRes = await dispatchDevicePushNotification({
+          user: firebaseUser,
+          chatId: targetChat.id,
+          recipientUids,
+          senderName: publicProfile.displayName,
+          senderPhoto: publicProfile.photoUrl,
+          messagePreview: previewText,
+        });
+      }
+
       const peerProfile = getChatPeerProfile(targetChat);
       const nowMs = Date.now();
       const peerOnlineNow = isPeerOnline(peerProfile, nowMs);
+      if (!peerOnlineNow && pushRes.deliveredCount > 0) {
+        setPushToast(t(lang, 'pushDeliveredToast'));
+        if (pushToastTimerRef.current !== null) {
+          window.clearTimeout(pushToastTimerRef.current);
+        }
+        pushToastTimerRef.current = window.setTimeout(() => setPushToast(''), 2800);
+      }
+
       const isOptedOut = offlineAlertOptOutChats.includes(targetChat.id);
-      if (!peerOnlineNow && targetChat.channel !== 'nearby' && !isOptedOut) {
+      if (
+        !peerOnlineNow &&
+        pushRes.deliveredCount === 0 &&
+        targetChat.channel !== 'nearby' &&
+        !isOptedOut
+      ) {
         const lastPromptedAt = offlinePromptCooldownRef.current.get(targetChat.id) ?? 0;
         if (nowMs - lastPromptedAt > 120_000) {
           offlinePromptCooldownRef.current.set(targetChat.id, nowMs);
@@ -2277,6 +2840,19 @@ export default function App() {
             sending: false,
             error: '',
           });
+          if (!savedEmail && peerProfile?.showGmail !== false) {
+            void fetchAllChatParticipantEmails([targetChat.id], publicProfile.uid).then((map) => {
+              const found = map[targetChat.id];
+              if (found) {
+                setPeerEmailsByChat((prev) => ({ ...prev, [targetChat.id]: found }));
+                setOfflineEmailPrompt((prev) =>
+                  prev && prev.chatId === targetChat.id && !prev.toEmail
+                    ? { ...prev, toEmail: found, editingEmail: false }
+                    : prev
+                );
+              }
+            });
+          }
         }
       }
     } catch (err) {
@@ -2354,7 +2930,10 @@ export default function App() {
       setVoiceRecordSeconds(0);
       setIsRecordingVoice(true);
 
-      // Attach read-only Web Audio AnalyserNode for real-time voice waveform visualization
+      // Attach read-only Web Audio AnalyserNode for real-time voice loudness graph
+      voiceLoudnessHistoryRef.current = Array(28).fill(0.08);
+      setVoiceWaveform(Array(28).fill(0.08));
+      setVoicePeakLevel(0);
       try {
         const AudioCtx =
           window.AudioContext ||
@@ -2363,8 +2942,8 @@ export default function App() {
           const ctx = new AudioCtx();
           const source = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
-          analyser.fftSize = 64;
-          analyser.smoothingTimeConstant = 0.72;
+          analyser.fftSize = 128;
+          analyser.smoothingTimeConstant = 0.65;
           source.connect(analyser);
           voiceAudioCtxRef.current = ctx;
           voiceAnalyserRef.current = analyser;
@@ -2372,22 +2951,37 @@ export default function App() {
             void ctx.resume().catch(() => {});
           }
 
+          const timeBuf = new Uint8Array(analyser.fftSize);
           const freqBuf = new Uint8Array(analyser.frequencyBinCount);
-          const barCount = 24;
           const stepSample = (now: number) => {
             if (!voiceAnalyserRef.current) return;
-            if (now - voiceWaveLastTickRef.current >= 34) {
+            if (now - voiceWaveLastTickRef.current >= 44) {
               voiceWaveLastTickRef.current = now;
+              voiceAnalyserRef.current.getByteTimeDomainData(timeBuf);
               voiceAnalyserRef.current.getByteFrequencyData(freqBuf);
-              const bars: number[] = [];
-              for (let i = 0; i < barCount; i++) {
-                // Mirror/distribute frequency bins cleanly across 24 bars
-                const binIdx = Math.min(freqBuf.length - 1, Math.floor((i / barCount) * (freqBuf.length * 0.75)));
-                const v = freqBuf[binIdx] / 255;
-                const floor = 0.14 + Math.sin(now / 180 + i * 0.45) * 0.05;
-                bars.push(Math.min(1, Math.max(floor, v * 1.15)));
+
+              // True RMS amplitude loudness from time-domain waveform
+              let sumSq = 0;
+              for (let i = 0; i < timeBuf.length; i++) {
+                const centered = (timeBuf[i] - 128) / 128;
+                sumSq += centered * centered;
               }
-              setVoiceWaveform(bars);
+              const rms = Math.sqrt(sumSq / timeBuf.length);
+
+              // Speech frequency band energy (bins 1..20)
+              const speechBins = Math.min(20, freqBuf.length);
+              let freqSum = 0;
+              for (let i = 1; i < speechBins; i++) {
+                freqSum += freqBuf[i] / 255;
+              }
+              const vocalEnergy = speechBins > 1 ? freqSum / (speechBins - 1) : 0;
+
+              const loudness = Math.min(1, Math.max(0.07, rms * 4.5 + vocalEnergy * 0.48));
+              const nextHistory = voiceLoudnessHistoryRef.current.slice(1);
+              nextHistory.push(loudness);
+              voiceLoudnessHistoryRef.current = nextHistory;
+              setVoiceWaveform(nextHistory);
+              setVoicePeakLevel(loudness);
             }
             voiceAnimFrameRef.current = window.requestAnimationFrame(stepSample);
           };
@@ -2522,6 +3116,7 @@ export default function App() {
       return next;
     });
   };
+  openChatRef.current = openChat;
 
   const handleStartChatFromSearch = async (target: UserSearchResult) => {
     if (!publicProfile || startingSearchUid) return;
@@ -2585,6 +3180,19 @@ export default function App() {
     }
     const peer = peerProfiles[peerUid];
     const callId = generateCallId();
+    if (firebaseUser) {
+      void dispatchDevicePushNotification({
+        user: firebaseUser,
+        chatId: chat.id,
+        recipientUids: [peerUid],
+        senderName: publicProfile.displayName,
+        senderPhoto: publicProfile.photoUrl,
+        messagePreview:
+          mode === 'video' ? t(lang, 'incomingVideoCall') : t(lang, 'incomingVoiceCall'),
+        isCall: true,
+        callMode: mode,
+      });
+    }
     setActiveCall({
       callId,
       direction: 'outgoing',
@@ -2599,25 +3207,24 @@ export default function App() {
   const showLaunchSplash = !splashDismissed && (!authReady || !splashMinDone);
   const isMobileDetailActive =
     workspaceView === 'chat' ||
-    workspaceView === 'bluetooth' ||
-    workspaceView === 'gemini';
+    workspaceView === 'bluetooth';
 
   let appBody: React.ReactNode;
 
   if (!authReady) {
     appBody = (
-      <div className="min-h-[100dvh] flex items-center justify-center bg-[#f3f4f0] dark:bg-[#0c0d10] p-6">
-        <div className="w-7 h-7 border-2 border-[#3f6212] dark:border-[#d2f885] border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-[100dvh] flex items-center justify-center bg-[#f6f8fc] dark:bg-[#080a0f] p-6">
+        <div className="w-7 h-7 border-2 border-[var(--looply-accent)] border-t-transparent rounded-full animate-spin" />
       </div>
     );
   } else if (!firebaseUser || !publicProfile || !privateInfo) {
     if (guestBluetoothOpen) {
       appBody = (
-        <div className="h-[100dvh] w-full flex flex-col bg-[#f3f4f0] dark:bg-[#0c0d10]">
+        <div className="h-[100dvh] w-full flex flex-col bg-[#f6f8fc] dark:bg-[#080a0f]">
           <BluetoothNearbyPanel
             lang={lang}
             currentUser={null}
-            initialMode={deepOfflineCode || deepNearbyCode ? 'nearby' : 'bluetooth'}
+            initialMode={deepOfflineCode || deepNearbyCode ? 'nearby' : 'wifi'}
             initialNearbyCode={deepNearbyCode}
             initialOfflineCode={deepOfflineCode}
             onRequireAuth={() => {
@@ -2632,18 +3239,13 @@ export default function App() {
         </div>
       );
     } else {
-      const preAuthDobParsed = dobInput ? calculateAgeFromDob(dobInput) : null;
-      const isPreAuthDobUnder18 = Boolean(dobInput && (!preAuthDobParsed || preAuthDobParsed.age < 18));
-      const isPreAuthDobValid = Boolean(preAuthDobParsed && preAuthDobParsed.age >= 18);
-      const todayMaxDate = new Date().toISOString().split('T')[0];
-
       appBody = (
-      <div className="h-[100dvh] w-full overflow-y-auto overflow-x-hidden overscroll-y-auto bg-[#f3f4f0] dark:bg-[#0c0d10] dark:bg-[radial-gradient(ellipse_at_top_right,rgba(210,248,133,0.06),transparent_48%)] flex flex-col">
+      <div className="h-[100dvh] w-full overflow-y-auto overflow-x-hidden overscroll-y-auto bg-[#f6f8fc] dark:bg-[#080a0f] bg-[radial-gradient(ellipse_at_top_right,rgba(37,99,235,0.08),transparent_52%)] dark:bg-[radial-gradient(ellipse_at_top_right,rgba(59,130,246,0.11),transparent_52%)] flex flex-col">
         {/* Clean 3-zone Top Bar */}
-        <header className="sticky top-0 z-30 shrink-0 px-3 sm:px-6 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#15161b]/85 backdrop-blur-xl flex items-center justify-between gap-2 sm:gap-6">
+        <header className="sticky top-0 z-30 shrink-0 px-3 sm:px-6 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-white/[0.08] bg-white/88 dark:bg-[#0b0e15]/90 backdrop-blur-2xl flex items-center justify-between gap-2 sm:gap-6">
           <LoopLyLogo variant="compact" className="shrink-0" />
 
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-[#a6a4ad]">
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
             <span className="whitespace-nowrap shrink-0">Gmail</span>
             <span className="whitespace-nowrap shrink-0">Invite Code</span>
             <span className="whitespace-nowrap shrink-0">Offline Code / QR</span>
@@ -2652,7 +3254,7 @@ export default function App() {
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton lang={lang} />
-            <div className="hidden sm:grid grid-cols-2 gap-0.5 p-0.5 rounded-xl bg-slate-100/90 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33]">
+            <div className="hidden sm:grid grid-cols-2 gap-0.5 p-0.5 rounded-xl bg-slate-100/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08]">
               {(
                 [
                   { id: 'light' as const, label: t(lang, 'lightMode'), Icon: Sun },
@@ -2669,9 +3271,9 @@ export default function App() {
                     className={`min-h-[34px] px-3 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                       active
                         ? opt.id === 'dark'
-                          ? 'bg-[#30332a] text-[#d2f885] shadow-xs'
+                          ? 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border border-[var(--looply-accent-border)] shadow-xs'
                           : 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -2684,10 +3286,10 @@ export default function App() {
               type="button"
               onClick={cycleThemeMode}
               aria-label="Switch theme"
-              className="sm:hidden min-h-[38px] px-2 flex items-center justify-center gap-1 rounded-xl border border-slate-200 dark:border-[#2b2c33] text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-100 dark:hover:bg-[#1e1f26]"
+              className="sm:hidden min-h-[38px] px-2 flex items-center justify-center gap-1 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141924] text-xs font-semibold text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#181e2c]"
             >
               {themeMode === 'dark' ? (
-                <Moon className="w-4 h-4 shrink-0 text-[#d2f885]" />
+                <Moon className="w-4 h-4 shrink-0 text-[var(--looply-accent-text)]" />
               ) : (
                 <Sun className="w-4 h-4 text-amber-500 shrink-0" />
               )}
@@ -2708,8 +3310,8 @@ export default function App() {
               }
               className={`min-h-[38px] min-w-[38px] px-2.5 flex items-center justify-center rounded-xl border transition-colors ${
                 headerLangOpen
-                  ? 'bg-[#3f6212]/10 dark:bg-[#30332a] border-[#3f6212]/30 dark:border-[#d2f885]/40 text-[#3f6212] dark:text-[#d2f885]'
-                  : 'border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-100 dark:hover:bg-[#1e1f26]'
+                  ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)] text-[var(--looply-accent-text)]'
+                  : 'border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141924] text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#181e2c]'
               }`}
             >
               <Globe className="w-4 h-4 shrink-0" />
@@ -2723,12 +3325,12 @@ export default function App() {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 4, scale: 0.97 }}
                   transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
-                  className="fixed top-[58px] sm:top-[62px] right-3 sm:right-6 z-50 w-[min(340px,calc(100vw-24px))] bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-2xl shadow-2xl overflow-hidden"
+                  className="fixed top-[58px] sm:top-[62px] right-3 sm:right-6 z-50 w-[min(340px,calc(100vw-24px))] glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-2xl shadow-2xl overflow-hidden"
                 >
-                  <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-[#24252c] flex items-center justify-between gap-2">
+                  <div className="px-3.5 py-2.5 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <Globe className="w-4 h-4 text-[#3f6212] dark:text-[#d2f885] shrink-0" />
-                      <span className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+                      <Globe className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                         {t(lang, 'allLanguagesLabel')}
                       </span>
                     </div>
@@ -2736,13 +3338,13 @@ export default function App() {
                       type="button"
                       onClick={() => setHeaderLangOpen(false)}
                       aria-label="Close"
-                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1e1f26]"
+                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <div className="p-2.5 border-b border-slate-100 dark:border-[#24252c]">
+                  <div className="p-2.5 border-b border-slate-200/80 dark:border-white/[0.08]">
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
@@ -2750,14 +3352,14 @@ export default function App() {
                         value={headerLangSearch}
                         onChange={(e) => setHeaderLangSearch(e.target.value)}
                         placeholder={t(lang, 'searchLanguagesPlaceholder')}
-                        className="w-full min-h-[36px] pl-8 pr-8 rounded-xl bg-slate-50 dark:bg-[#0c0d10] border border-slate-200 dark:border-[#2b2c33] text-xs text-slate-900 dark:text-[#f4f2f0] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
+                        className="w-full min-h-[36px] pl-8 pr-8 rounded-xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                       />
                       {headerLangSearch && (
                         <button
                           type="button"
                           onClick={() => setHeaderLangSearch('')}
                           aria-label="Clear"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-[#f4f2f0]"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-100"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -2787,15 +3389,15 @@ export default function App() {
                           }}
                           className={`px-2.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 ${
                             isSel
-                              ? 'bg-[#3f6212] dark:bg-[#d2f885] border-[#3f6212] dark:border-[#d2f885] text-white dark:text-[#1d2814]'
-                              : 'bg-slate-50/70 dark:bg-[#0c0d10]/80 border-slate-200 dark:border-[#2b2c33] text-slate-800 dark:text-[#f4f2f0] hover:border-[#3f6212]/40 dark:hover:border-[#d2f885]/40'
+                              ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                              : 'bg-slate-50/70 dark:bg-[#141924] border-slate-200/80 dark:border-white/[0.08] text-slate-800 dark:text-slate-100 hover:border-[var(--looply-accent-border)]'
                           }`}
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-semibold truncate">{item.nativeName}</div>
                             <div
                               className={`text-[10px] truncate ${
-                                isSel ? 'text-lime-100 dark:text-[#1d2814]/75' : 'text-slate-400 dark:text-[#777780]'
+                                isSel ? 'opacity-80' : 'text-slate-400 dark:text-slate-500'
                               }`}
                             >
                               {item.englishName}
@@ -2830,17 +3432,17 @@ export default function App() {
             className="max-w-5xl w-full mx-auto my-auto grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 lg:gap-8 items-stretch"
           >
             {/* Left Sign-in Column */}
-            <div className="md:col-span-7 bg-white/90 dark:bg-[#15161b]/88 backdrop-blur-2xl border border-slate-200/85 dark:border-[#2b2c33] rounded-3xl p-4 sm:p-6 lg:p-8 flex flex-col justify-between space-y-5 sm:space-y-6 shadow-xl shadow-black/5 dark:shadow-black/45">
+            <div className="md:col-span-7 glass-panel border border-slate-200/85 dark:border-white/[0.08] rounded-3xl p-4 sm:p-6 lg:p-8 flex flex-col justify-between space-y-5 sm:space-y-6 shadow-xl shadow-slate-900/[0.04] dark:shadow-black/50">
               <div className="space-y-4">
                 <LoopLyLogo variant="hero" />
                 <div className="space-y-2.5 pt-1">
-                  <p className="text-xs font-semibold tracking-wide text-[#3f6212] dark:text-[#d2f885]">
+                  <p className="text-xs font-semibold tracking-wide text-[var(--looply-accent-text)]">
                     Gmail · Invite Code · Bluetooth · Nearby P2P
                   </p>
-                  <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-slate-900 dark:text-[#f4f2f0] text-balance">
+                  <h1 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-slate-900 dark:text-slate-100 text-balance">
                     {t(lang, 'tagline')}
                   </h1>
-                  <p className="text-sm sm:text-base text-slate-600 dark:text-[#a6a4ad] leading-relaxed max-w-xl">
+                  <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
                     Sign in once with your Gmail account and chat effortlessly using Gmail addresses, invite codes, or pair nearby devices directly over Web Bluetooth and 6-digit QR rooms.
                   </p>
                 </div>
@@ -2856,8 +3458,8 @@ export default function App() {
                             ? 'এই ডোমেইনটি এখনো Firebase Authorized Domains-এ যুক্ত নেই। Firebase Console -> Authentication -> Settings -> Authorized domains-এ নিচের ডোমেইনটি যোগ করুন:'
                             : 'This domain is not yet allowlisted in Firebase Auth. Add this hostname under Firebase Console -> Authentication -> Settings -> Authorized domains:'}
                         </p>
-                        <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/80 dark:bg-[#0c0d10] border border-red-200 dark:border-red-900">
-                          <code className="font-mono-tabular text-[11px] text-slate-900 dark:text-[#f4f2f0] truncate">
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/80 dark:bg-[#080a0f] border border-rose-200 dark:border-rose-900">
+                          <code className="font-mono-tabular text-[11px] text-slate-900 dark:text-slate-100 truncate">
                             {authError.replace('UNAUTHORIZED_DOMAIN::', '')}
                           </code>
                           <button
@@ -2866,7 +3468,7 @@ export default function App() {
                               const host = authError.replace('UNAUTHORIZED_DOMAIN::', '');
                               if (host) void navigator.clipboard?.writeText(host);
                             }}
-                            className="px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold shrink-0 flex items-center gap-1"
+                            className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shrink-0 flex items-center gap-1"
                           >
                             <Copy className="w-3 h-3" />
                             <span>Copy</span>
@@ -2879,63 +3481,72 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Mandatory 18+ Age Verification DOB Field */}
-                <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#111216]/85 border border-slate-200/80 dark:border-[#2b2c33] space-y-2">
+                {/* Mandatory 18+ Age Confirmation Checkbox (No Date Input) */}
+                <motion.div
+                  animate={consentFlash && !age18Confirmed ? { x: [0, -6, 6, -4, 4, 0] } : { x: 0 }}
+                  transition={{ duration: 0.35 }}
+                  onClick={() => {
+                    setAge18Confirmed((v) => !v);
+                    setUnderageError('');
+                    setAuthError('');
+                  }}
+                  className={`p-3.5 rounded-2xl border transition-colors cursor-pointer space-y-1.5 ${
+                    age18Confirmed
+                      ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)]'
+                      : 'bg-slate-50/90 dark:bg-[#141924] border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)]'
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="preauth-dob"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-[#f4f2f0]"
-                    >
-                      <Calendar className="w-3.5 h-3.5 text-[#3f6212] dark:text-[#d2f885] shrink-0" />
-                      <span>{t(lang, 'dobLabel')}</span>
-                    </label>
-                    {isPreAuthDobValid && (
-                      <span className="text-[11px] font-semibold text-[#3f6212] dark:text-[#d2f885]">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        role="checkbox"
+                        id="preauth-age-18"
+                        aria-checked={age18Confirmed}
+                        aria-label={t(lang, 'age18CheckboxLabel')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAge18Confirmed((v) => !v);
+                          setUnderageError('');
+                          setAuthError('');
+                        }}
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                          age18Confirmed
+                            ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                            : 'bg-white dark:bg-[#080a0f] border-slate-300 dark:border-white/20 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </button>
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-snug">
+                        {t(lang, 'age18CheckboxLabel')}
+                      </span>
+                    </div>
+                    {age18Confirmed && (
+                      <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0">
                         {t(lang, 'ageVerifiedBadge')}
                       </span>
                     )}
                   </div>
-                  <input
-                    id="preauth-dob"
-                    type="date"
-                    max={todayMaxDate}
-                    value={dobInput}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDobInput(val);
-                      const parsed = val ? calculateAgeFromDob(val) : null;
-                      if (val && (!parsed || parsed.age < 18)) {
-                        setUnderageError(t(lang, 'age18RequiredError'));
-                      } else {
-                        setUnderageError('');
-                      }
-                      setAuthError('');
-                    }}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#0c0d10] border border-slate-200 dark:border-[#2b2c33] text-xs font-medium text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
-                  />
-                  {isPreAuthDobUnder18 || underageError ? (
-                    <p className="text-[11px] font-semibold text-red-600 dark:text-red-400 leading-snug">
-                      {underageError || t(lang, 'age18RequiredError')}
-                    </p>
-                  ) : (
-                    <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad]">
-                      {t(lang, 'dobHint')}
+                  {underageError && !age18Confirmed && (
+                    <p className="pl-8 text-[11px] font-semibold text-rose-600 dark:text-rose-400 leading-snug">
+                      {underageError}
                     </p>
                   )}
-                </div>
+                </motion.div>
 
                 {/* 3 Mandatory Unchecked Security & Legal Agreements */}
                 <motion.div
                   animate={consentFlash ? { x: [0, -6, 6, -4, 4, 0] } : { x: 0 }}
                   transition={{ duration: 0.35 }}
-                  className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#111216]/85 border border-slate-200/80 dark:border-[#2b2c33] space-y-2"
+                  className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-2"
                 >
-                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200/80 dark:border-[#24252c]">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-[#f4f2f0]">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#3f6212] dark:text-[#d2f885] shrink-0" />
+                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200/80 dark:border-white/[0.08]">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-100">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[var(--looply-accent-text)] shrink-0" />
                       <span>{t(lang, 'encryptionActiveBadge')}</span>
                     </span>
-                    <span className="text-[10px] font-medium text-slate-500 dark:text-[#a6a4ad]">
+                    <span className="text-[10px] font-medium font-mono-tabular text-slate-500 dark:text-slate-400">
                       {agreeTerms && agreePrivacy && agreeSecurity ? '3 / 3 ✓' : `${Number(agreeTerms) + Number(agreePrivacy) + Number(agreeSecurity)} / 3`}
                     </span>
                   </div>
@@ -2981,8 +3592,8 @@ export default function App() {
                       key={box.id}
                       className={`min-h-[44px] px-2.5 py-2 rounded-xl border transition-colors flex items-center gap-3 cursor-pointer ${
                         box.checked
-                          ? 'bg-lime-50/80 dark:bg-[#30332a]/55 border-lime-300 dark:border-[#d2f885]/30'
-                          : 'bg-white dark:bg-[#15161b] border-slate-200 dark:border-[#2b2c33] hover:border-[#3f6212]/40 dark:hover:border-[#d2f885]/40'
+                          ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)]'
+                          : 'bg-white dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)]'
                       }`}
                       onClick={box.onToggle}
                     >
@@ -2997,13 +3608,13 @@ export default function App() {
                         }}
                         className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
                           box.checked
-                            ? 'bg-[#3f6212] dark:bg-[#d2f885] border-[#3f6212] dark:border-[#d2f885] text-white dark:text-[#1d2814]'
-                            : 'bg-white dark:bg-[#0c0d10] border-slate-300 dark:border-[#3a3c47] text-transparent'
+                            ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                            : 'bg-white dark:bg-[#080a0f] border-slate-300 dark:border-white/20 text-transparent'
                         }`}
                       >
                         <Check className="w-3.5 h-3.5 stroke-[3]" />
                       </button>
-                      <span className="text-xs text-slate-700 dark:text-[#f4f2f0] leading-snug">
+                      <span className="text-xs text-slate-700 dark:text-slate-200 leading-snug">
                         {box.prefix}{' '}
                         <button
                           type="button"
@@ -3011,7 +3622,7 @@ export default function App() {
                             e.stopPropagation();
                             setLegalModalState({ open: true, tab: box.tab });
                           }}
-                          className="font-semibold text-[#3f6212] dark:text-[#d2f885] hover:underline inline"
+                          className="font-semibold text-[var(--looply-accent-text)] hover:underline inline"
                         >
                           {box.linkLabel}
                         </button>
@@ -3020,14 +3631,68 @@ export default function App() {
                   ))}
                 </motion.div>
 
+                {/* Tab-isolated multi-account testing toggle */}
+                <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#141924]/90 p-3 space-y-2">
+                  <div className="flex items-start gap-2.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={tabIsolatedAuth}
+                      onClick={() => void handleToggleTabIsolatedAuth(!tabIsolatedAuth)}
+                      className={`mt-0.5 w-9 h-5 rounded-full shrink-0 transition-colors flex items-center px-0.5 ${
+                        tabIsolatedAuth
+                          ? 'bg-[var(--looply-accent)]'
+                          : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+                          tabIsolatedAuth ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleTabIsolatedAuth(!tabIsolatedAuth)}
+                        className="text-left text-xs font-semibold text-slate-800 dark:text-slate-100 block"
+                      >
+                        {t(lang, 'tabIsolatedLabel')}
+                      </button>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                        {t(lang, 'tabIsolatedHint')}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
+                    {tabIsolatedAuth ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <ShieldCheck className="w-3 h-3" />
+                        {t(lang, 'tabIsolatedActiveBadge')}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-slate-400 dark:text-slate-500" />
+                    )}
+                    <a
+                      href={buildIsolatedTabUrl()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--looply-accent-text)] hover:underline"
+                    >
+                      <UserPlus className="w-3 h-3" />
+                      <span>{t(lang, 'openSecondAccountTabBtn')}</span>
+                    </a>
+                  </div>
+                </div>
+
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.98 }}
                   disabled={
-                    authLoading || !isPreAuthDobValid || !agreeTerms || !agreePrivacy || !agreeSecurity
+                    authLoading || !age18Confirmed || !agreeTerms || !agreePrivacy || !agreeSecurity
                   }
                   onClick={handleGoogleSignIn}
-                  className="w-full min-h-[48px] px-6 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-45 disabled:cursor-not-allowed text-white dark:text-[#1d2814] text-sm font-bold shadow-lg shadow-lime-900/15 dark:shadow-black/40 transition-all flex items-center justify-center gap-2.5"
+                  className="w-full min-h-[48px] px-6 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[var(--looply-accent-fg)] text-sm font-bold shadow-lg shadow-slate-900/10 dark:shadow-black/45 transition-all flex items-center justify-center gap-2.5"
                 >
                   <Mail className="w-4 h-4" />
                   {authLoading ? t(lang, 'signingIn') : t(lang, 'signInGoogle')}
@@ -3036,18 +3701,18 @@ export default function App() {
                 <button
                   type="button"
                   disabled={
-                    authLoading || !isPreAuthDobValid || !agreeTerms || !agreePrivacy || !agreeSecurity
+                    authLoading || !age18Confirmed || !agreeTerms || !agreePrivacy || !agreeSecurity
                   }
                   onClick={() => void handleGoogleRedirectSignIn()}
-                  className="w-full min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-[#2b2c33] bg-slate-50/70 dark:bg-[#191a1f]/75 hover:bg-slate-100 dark:hover:bg-[#22232b] disabled:opacity-45 disabled:cursor-not-allowed text-slate-700 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0] text-xs font-semibold transition-colors flex items-center justify-center gap-2"
+                  className="w-full min-h-[40px] px-4 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] disabled:opacity-45 disabled:cursor-not-allowed text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 text-xs font-semibold transition-colors flex items-center justify-center gap-2"
                 >
-                  <ExternalLink className="w-3.5 h-3.5 text-[#3f6212] dark:text-[#d2f885]" />
+                  <ExternalLink className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                   <span>{t(lang, 'redirectLoginBtn')}</span>
                 </button>
 
-                {(!agreeTerms || !agreePrivacy || !agreeSecurity) && (
+                {(!age18Confirmed || !agreeTerms || !agreePrivacy || !agreeSecurity) && (
                   <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 text-center sm:text-left">
-                    {t(lang, 'consentRequiredHint')}
+                    {!age18Confirmed ? t(lang, 'age18TickError') : t(lang, 'consentRequiredHint')}
                   </p>
                 )}
 
@@ -3058,13 +3723,49 @@ export default function App() {
                     unlockAudioNow();
                     setGuestBluetoothOpen(true);
                   }}
-                  className="w-full min-h-[44px] px-6 rounded-xl border border-slate-200 dark:border-[#2b2c33] hover:bg-slate-100 dark:hover:bg-[#1e1f26] text-slate-700 dark:text-[#f4f2f0] text-sm font-medium transition-colors flex items-center justify-center gap-2"
+                  className="w-full min-h-[44px] px-6 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-slate-700 dark:text-slate-100 text-sm font-medium transition-colors flex items-center justify-center gap-2"
                 >
-                  <Bluetooth className="w-4 h-4 text-[#3f6212] dark:text-[#d2f885]" />
+                  <Bluetooth className="w-4 h-4 text-[var(--looply-accent-text)]" />
                   {t(lang, 'tryBluetoothNow')}
                 </motion.button>
 
-                <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-[11px] font-semibold text-[#3f6212] dark:text-[#d2f885]">
+                {!isAppInstalled && (
+                  <div className="p-2.5 rounded-xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        {t(lang, 'freeApkTitle')}
+                      </span>
+                      <a
+                        href="/api/download/apk"
+                        download="LoopLy.apk"
+                        className="min-h-[32px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors shadow-xs shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{t(lang, 'downloadRealApkBtn')}</span>
+                      </a>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <a
+                        href="/api/download/web-bundle"
+                        download="looply-web-app.zip"
+                        className="min-h-[28px] px-2 rounded-lg bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border border-[var(--looply-accent-border)] text-[10px] font-semibold inline-flex items-center gap-1 hover:opacity-90 transition-opacity"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>{t(lang, 'downloadWebBundleBtn')}</span>
+                      </a>
+                      <a
+                        href="/api/download/android-apk-kit"
+                        download="looply-android-apk-kit.zip"
+                        className="min-h-[28px] px-2 rounded-lg bg-white dark:bg-[#0f131c] text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/[0.08] text-[10px] font-semibold inline-flex items-center gap-1 hover:border-[var(--looply-accent-border)] transition-colors"
+                      >
+                        <Download className="w-3 h-3 text-amber-500" />
+                        <span>{t(lang, 'downloadApkKitBtn')}</span>
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-[11px] font-semibold text-[var(--looply-accent-text)]">
                   {(
                     [
                       { id: 'privacy' as const, label: t(lang, 'privacyPolicyTitle') },
@@ -3087,44 +3788,44 @@ export default function App() {
             </div>
 
             {/* Right Channel Overview Column */}
-            <div className="md:col-span-5 bg-white/85 dark:bg-[#15161b]/82 backdrop-blur-2xl border border-slate-200/85 dark:border-[#2b2c33] rounded-3xl p-5 sm:p-6 flex flex-col justify-between divide-y divide-slate-100 dark:divide-[#24252c] shadow-xl shadow-black/5 dark:shadow-black/45">
+            <div className="md:col-span-5 glass-panel border border-slate-200/85 dark:border-white/[0.08] rounded-3xl p-5 sm:p-6 flex flex-col justify-between divide-y divide-slate-200/70 dark:divide-white/[0.08] shadow-xl shadow-slate-900/[0.04] dark:shadow-black/50">
               <div className="pb-5 flex items-start gap-4">
-                <div className="w-10 h-10 rounded-xl bg-[#3f6212]/10 dark:bg-[#30332a] text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                   <Mail className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {t(lang, 'cardGmailTitle')}
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                     {t(lang, 'cardGmailDesc')}
                   </p>
                 </div>
               </div>
 
               <div className="py-5 flex items-start gap-4">
-                <div className="w-10 h-10 rounded-xl bg-emerald-600/10 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-600/10 dark:bg-emerald-500/15 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {t(lang, 'cardCodeTitle')}
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                     {t(lang, 'cardCodeDesc')}
                   </p>
                 </div>
               </div>
 
               <div className="pt-5 flex items-start gap-4">
-                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#1e1f26] text-slate-700 dark:text-[#f4f2f0] flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/20 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
                   <Bluetooth className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {t(lang, 'cardBtTitle')}
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                     {t(lang, 'cardBtDesc')}
                   </p>
                 </div>
@@ -3137,7 +3838,7 @@ export default function App() {
     }
   } else {
     appBody = (
-    <div className="relative h-[100dvh] w-full overflow-hidden flex bg-[#f3f4f0] dark:bg-[#0c0d10] text-slate-900 dark:text-[#f4f2f0]">
+    <div className="relative h-[100dvh] w-full overflow-hidden flex bg-[#f6f8fc] dark:bg-[#080a0f] text-slate-900 dark:text-slate-100">
       {/* Floating Incoming Message Notification Banner (plays with tone) */}
       <AnimatePresence>
         {incomingBanner && (
@@ -3149,7 +3850,7 @@ export default function App() {
             transition={{ type: 'spring', stiffness: 420, damping: 28 }}
             className="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-sm"
           >
-            <div className="bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-2xl shadow-lg p-3 flex items-center gap-3">
+            <div className="glass-panel border border-[var(--looply-accent-border)] rounded-2xl shadow-xl p-3 flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => {
@@ -3161,14 +3862,24 @@ export default function App() {
                 }}
                 className="flex-1 min-w-0 flex items-center gap-3 text-left"
               >
-                <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-                  <BellRing className="w-4 h-4" />
-                </div>
+                {incomingBanner.senderPhoto || incomingBanner.chatId ? (
+                  <UserAvatar
+                    name={incomingBanner.senderName}
+                    photoUrl={incomingBanner.senderPhoto}
+                    size="sm"
+                    isOnline
+                    ringColorClass="ring-white dark:ring-[#0f131c]"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-xl bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center shrink-0">
+                    <BellRing className="w-4 h-4" />
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                     {t(lang, 'newMsgFrom')} {incomingBanner.senderName}
                   </div>
-                  <div className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                  <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
                     {incomingBanner.text}
                   </div>
                 </div>
@@ -3177,7 +3888,7 @@ export default function App() {
                 type="button"
                 onClick={() => setIncomingBanner(null)}
                 aria-label="Dismiss alert"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3189,7 +3900,7 @@ export default function App() {
       {/* COLUMN 1: DESKTOP AFTERGLOW VERTICAL NAVIGATION RAIL */}
       <nav
         aria-label="Primary Navigation"
-        className="hidden md:flex w-[74px] shrink-0 flex-col items-center justify-between py-4 px-2 border-r border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#111216]/90 backdrop-blur-xl h-full z-20"
+        className="hidden md:flex w-[74px] shrink-0 flex-col items-center justify-between py-4 px-2 border-r border-slate-200/80 dark:border-white/[0.08] bg-white/90 dark:bg-[#0b0e15]/92 backdrop-blur-2xl h-full z-20"
       >
         <div className="flex flex-col items-center gap-3 w-full">
           <button
@@ -3205,7 +3916,7 @@ export default function App() {
             <LoopLyLogo variant="compact" className="[&>span:last-child]:hidden" />
           </button>
 
-          <div className="w-8 h-px bg-slate-200 dark:bg-[#24252c] my-0.5" />
+          <div className="w-8 h-px bg-slate-200/80 dark:bg-white/[0.08] my-0.5" />
 
           <button
             type="button"
@@ -3217,12 +3928,12 @@ export default function App() {
             className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-colors ${
               workspaceView === 'hub' || workspaceView === 'chat'
                 ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
-                : 'text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
             <MessageSquare className="w-5 h-5" />
             {unreadChats.length > 0 && (
-              <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-amber-400 animate-pulse ring-2 ring-white dark:ring-[#111216]" />
+              <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-amber-400 animate-pulse ring-2 ring-white dark:ring-[#0b0e15]" />
             )}
           </button>
 
@@ -3235,7 +3946,7 @@ export default function App() {
             }}
             title={t(lang, 'contactsNavLabel')}
             aria-label={t(lang, 'contactsNavLabel')}
-            className="w-11 h-11 rounded-2xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0] transition-colors"
+            className="w-11 h-11 rounded-2xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
           >
             <UserPlus className="w-5 h-5" />
           </button>
@@ -3248,7 +3959,7 @@ export default function App() {
             }}
             title={t(lang, 'callsNavLabel')}
             aria-label={t(lang, 'callsNavLabel')}
-            className="w-11 h-11 rounded-2xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0] transition-colors"
+            className="w-11 h-11 rounded-2xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
           >
             <History className="w-5 h-5" />
           </button>
@@ -3258,36 +3969,18 @@ export default function App() {
             onClick={() => {
               unlockAudioNow();
               setActiveChatId(null);
-              setBtInitialMode('bluetooth');
+              setBtInitialMode('wifi');
               setWorkspaceView('bluetooth');
             }}
-            title="Bluetooth & Nearby"
-            aria-label="Bluetooth & Nearby"
+            title={t(lang, 'nearbyHeader')}
+            aria-label={t(lang, 'nearbyHeader')}
             className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-colors ${
               workspaceView === 'bluetooth'
                 ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
-                : 'text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            <Bluetooth className="w-5 h-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              unlockAudioNow();
-              setActiveChatId(null);
-              setWorkspaceView('gemini');
-            }}
-            title={t(lang, 'geminiAssistantTitle')}
-            aria-label={t(lang, 'geminiAssistantTitle')}
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-colors ${
-              workspaceView === 'gemini'
-                ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
-                : 'text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
-            }`}
-          >
-            <Sparkles className="w-5 h-5" />
+            <Wifi className="w-5 h-5" />
           </button>
         </div>
 
@@ -3297,7 +3990,7 @@ export default function App() {
             onClick={cycleThemeMode}
             title={`${t(lang, 'themeLabel')}: ${t(lang, themeMode === 'dark' ? 'darkMode' : 'lightMode')}`}
             aria-label="Switch theme"
-            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] transition-colors"
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] transition-colors"
           >
             {themeMode === 'dark' ? (
               <Moon className="w-4 h-4 text-[var(--looply-accent-text)]" />
@@ -3314,7 +4007,7 @@ export default function App() {
             }}
             title={t(lang, 'settingsTab')}
             aria-label="Settings"
-            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0] transition-colors"
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -3334,7 +4027,7 @@ export default function App() {
               photoUrl={publicProfile.photoUrl}
               size="sm"
               isOnline={publicProfile.showOnlineStatus !== false}
-              ringColorClass="ring-white dark:ring-[#111216]"
+              ringColorClass="ring-white dark:ring-[#0b0e15]"
             />
           </button>
         </div>
@@ -3344,10 +4037,10 @@ export default function App() {
       <aside
         className={`${
           isMobileDetailActive ? 'hidden md:flex' : 'flex'
-        } w-full md:w-[308px] lg:w-[336px] xl:w-[348px] shrink-0 flex-col border-r border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#15161b]/85 backdrop-blur-xl h-full min-h-0 overflow-hidden`}
+        } w-full md:w-[308px] lg:w-[336px] xl:w-[348px] shrink-0 flex-col border-r border-slate-200/80 dark:border-white/[0.08] bg-white/90 dark:bg-[#0f131c]/90 backdrop-blur-2xl h-full min-h-0 overflow-hidden`}
       >
         {/* Sidebar Header */}
-        <div className="px-3 sm:px-4 py-3 border-b border-slate-200/80 dark:border-[#24252c] flex items-center justify-between gap-2 shrink-0">
+        <div className="px-3 sm:px-4 py-3 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -3362,7 +4055,7 @@ export default function App() {
                 wordmarkDotClassName="inline-block w-[0.9em] h-[0.9em] mx-[0.025em] translate-y-[0.03em] shrink-0"
               />
             </span>
-            <span className="hidden md:inline font-display text-xl font-bold tracking-tight text-slate-900 dark:text-[#f4f2f0]">
+            <span className="hidden md:inline font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
               {t(lang, 'messagesHeading')}
             </span>
           </button>
@@ -3395,7 +4088,7 @@ export default function App() {
                 className={`relative min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors ${
                   notifOpen
                     ? 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)]'
-                    : 'text-slate-600 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26]'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]'
                 }`}
               >
                 {unreadChats.length > 0 || notifPermission === 'granted' ? (
@@ -3410,7 +4103,7 @@ export default function App() {
                   <Bell className="w-4 h-4 text-slate-600 dark:text-slate-300" />
                 )}
                 {unreadChats.length > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-slate-950">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-[#0f131c]">
                     {unreadChats.length > 9 ? '9+' : unreadChats.length}
                   </span>
                 )}
@@ -3423,32 +4116,33 @@ export default function App() {
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 4, scale: 0.97 }}
                     transition={{ duration: 0.14 }}
-                    className="fixed top-[60px] left-3 right-3 sm:left-4 sm:right-auto sm:w-[340px] max-w-[calc(100vw-24px)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-50 overflow-hidden"
+                    className="fixed top-[60px] left-3 right-3 sm:left-4 sm:right-auto sm:w-[340px] max-w-[calc(100vw-24px)] glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-2xl shadow-2xl z-50 overflow-hidden"
                   >
-                    <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="px-4 py-3 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <BellRing className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        <BellRing className="w-4 h-4 text-[var(--looply-accent-text)]" />
+                        <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
                           {t(lang, 'notificationsTitle')}
                         </span>
                         {unreadChats.length > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-bold font-mono-tabular">
                             {unreadChats.length}
                           </span>
                         )}
                       </div>
-                      {unreadChats.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setUnreadChatIds(new Set())}
-                          className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                        >
-                          {t(lang, 'markAllRead')}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={unreadChatIds.size === 0}
+                        onClick={() => setUnreadChatIds(new Set())}
+                        aria-label={t(lang, 'clearAllNotifications')}
+                        className="min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors bg-slate-100 dark:bg-[#141924] hover:bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border border-slate-200/80 dark:border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3 shrink-0" />
+                        <span>{t(lang, 'clearAllNotifications')}</span>
+                      </button>
                     </div>
 
-                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06]">
                       {unreadChats.length === 0 ? (
                         <div className="px-4 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
                           {t(lang, 'noUnreadNotifications')}
@@ -3465,7 +4159,7 @@ export default function App() {
                                 openChat(c.id);
                                 setNotifOpen(false);
                               }}
-                              className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors"
+                              className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-[#141924] transition-colors"
                             >
                               <UserAvatar
                                 name={chatName}
@@ -3473,18 +4167,18 @@ export default function App() {
                                 size="sm"
                                 isOnline={isPeerOnline(peer, nowTick)}
                                 hasUnread
-                                ringColorClass="ring-white dark:ring-slate-900"
+                                ringColorClass="ring-white dark:ring-[#0f131c]"
                               />
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                                     {chatName}
                                   </span>
                                   <span className="text-[10px] text-slate-400 shrink-0 font-mono-tabular">
                                     {formatTime(c.lastMessageAt)}
                                   </span>
                                 </div>
-                                <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                                <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
                                   {c.lastMessageText || t(lang, 'tapToOpen')}
                                 </p>
                               </div>
@@ -3494,7 +4188,7 @@ export default function App() {
                       )}
                     </div>
 
-                    <div className="p-3 bg-slate-50 dark:bg-slate-950/60 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <div className="p-3 bg-slate-50/90 dark:bg-[#0b0e15] border-t border-slate-200/80 dark:border-white/[0.08] space-y-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="text-slate-600 dark:text-slate-300 font-medium">
                           {t(lang, 'soundAlertsLabel')}
@@ -3504,8 +4198,8 @@ export default function App() {
                           onClick={toggleSound}
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
                             soundOn
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                              : 'bg-slate-200 dark:bg-[#181e2c] text-slate-600 dark:text-slate-300'
                           }`}
                         >
                           {soundOn ? 'ON' : 'OFF'}
@@ -3513,36 +4207,66 @@ export default function App() {
                       </div>
 
                       {notifPermission !== 'unsupported' && (
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="text-slate-600 dark:text-slate-300 font-medium">
-                            {t(lang, 'pushAlertsLabel')}
-                          </span>
-                          {notifPermission === 'granted' ? (
-                            <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                              ✓ Active
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="text-slate-600 dark:text-slate-300 font-medium">
+                              {t(lang, 'pushAlertsLabel')}
                             </span>
-                          ) : notifPermission === 'denied' ? (
-                            <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                              Blocked
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={handleRequestBgNotifications}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
-                            >
-                              Enable
-                            </button>
+                            {notifPermission === 'granted' ? (
+                              pushRegistered ? (
+                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                  {t(lang, 'instantPushActiveLabel')}
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={pushSyncing}
+                                  onClick={() => void handleRepairPushSync()}
+                                  className="px-2.5 py-1 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold disabled:opacity-60"
+                                >
+                                  {pushSyncing ? t(lang, 'pushSyncingBtn') : t(lang, 'syncPushBtn')}
+                                </button>
+                              )
+                            ) : notifPermission === 'denied' ? (
+                              <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                                {t(lang, 'alertsBlockedBtn')}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={handleRequestBgNotifications}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                              >
+                                {t(lang, 'enableAlertsBtn')}
+                              </button>
+                            )}
+                          </div>
+                          {notifPermission === 'denied' && (
+                            <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">
+                              {t(lang, 'deniedPushHint')}
+                            </p>
+                          )}
+                          {typeof navigator !== 'undefined' &&
+                            /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+                            !window.matchMedia?.('(display-mode: standalone)').matches && (
+                              <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                                {t(lang, 'iosInstallPushHint')}
+                              </p>
+                            )}
+                          {isNativeApkRuntime() && (
+                            <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">
+                              {t(lang, 'apkClosedPushHint')}
+                            </p>
                           )}
                         </div>
                       )}
 
                       <button
                         type="button"
-                        onClick={handleTestAlert}
-                        className="w-full min-h-[34px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
+                        onClick={() => void handleTestAlert()}
+                        className="w-full min-h-[34px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
                       >
-                        <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <BellRing className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                         <span>{t(lang, 'testAlertBtn')}</span>
                       </button>
                     </div>
@@ -3555,19 +4279,19 @@ export default function App() {
               onClick={toggleSound}
               title={soundOn ? t(lang, 'soundOn') : t(lang, 'soundOff')}
               aria-label={soundOn ? t(lang, 'soundOn') : t(lang, 'soundOff')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#181e2c] transition-colors"
             >
-              {soundOn ? <Volume2 className="w-4 h-4 text-blue-600 dark:text-blue-400" /> : <VolumeX className="w-4 h-4" />}
+              {soundOn ? <Volume2 className="w-4 h-4 text-[var(--looply-accent-text)]" /> : <VolumeX className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={cycleThemeMode}
               title={`${t(lang, 'themeLabel')}: ${t(lang, themeMode === 'dark' ? 'darkMode' : 'lightMode')}`}
               aria-label="Switch theme"
-              className="min-h-[38px] px-2 flex items-center justify-center gap-1 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors shrink-0"
+              className="min-h-[38px] px-2 flex items-center justify-center gap-1 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#181e2c] transition-colors shrink-0"
             >
                 {themeMode === 'dark' ? (
-                <Moon className="w-4 h-4 shrink-0 text-[#d2f885]" />
+                <Moon className="w-4 h-4 shrink-0 text-[var(--looply-accent-text)]" />
               ) : (
                 <Sun className="w-4 h-4 text-amber-500 shrink-0" />
               )}
@@ -3581,7 +4305,7 @@ export default function App() {
                 onClick={() => setAppLocked(true)}
                 title={t(lang, 'appLockNowBtn')}
                 aria-label={t(lang, 'appLockNowBtn')}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-[#3f6212] dark:text-[#d2f885] hover:bg-[#3f6212]/10 dark:hover:bg-[#30332a] transition-colors"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-[var(--looply-accent-text)] hover:bg-[var(--looply-accent-soft)] transition-colors"
               >
                 <Lock className="w-4 h-4" />
               </button>
@@ -3593,7 +4317,7 @@ export default function App() {
                 setProfileModalOpen(true);
               }}
               aria-label="Settings"
-              className="md:hidden min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-600 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] transition-colors"
+              className="md:hidden min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] transition-colors"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -3605,47 +4329,45 @@ export default function App() {
             lang={lang}
             onOpenOfflineMode={() => {
               setActiveChatId(null);
-              setBtInitialMode('bluetooth');
+              setBtInitialMode('wifi');
               setWorkspaceView('bluetooth');
             }}
           />
         )}
 
         {/* Search & Channel Filter */}
-        <div className="p-3 space-y-2.5 border-b border-slate-100 dark:border-[#24252c] shrink-0">
+        <div className="p-3 space-y-2.5 border-b border-slate-200/70 dark:border-white/[0.08] shrink-0">
           <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 dark:text-[#777780] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+            <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t(lang, 'searchPlaceholder')}
-              className="w-full min-h-[40px] pl-9 pr-9 rounded-xl bg-slate-100/90 dark:bg-[#111216] border border-transparent dark:border-[#2b2c33] text-sm text-slate-900 dark:text-[#f4f2f0] placeholder:text-slate-500 dark:placeholder:text-[#777780] focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
+              className="w-full min-h-[40px] pl-9 pr-9 rounded-xl bg-slate-100/90 dark:bg-[#141924] border border-slate-200/70 dark:border-white/[0.08] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-[#f4f2f0] hover:bg-slate-200/70 dark:hover:bg-[#1e1f26] flex items-center justify-center"
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-[#181e2c] flex items-center justify-center"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
           {searchQuery.trim().length > 0 && Array.from(searchQuery.trim()).length < 3 && (
-            <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad] px-1">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
               {t(lang, 'searchMinCharsHint')}
             </p>
           )}
 
-          <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100/90 dark:bg-[#111216] border border-slate-200/60 dark:border-[#24252c] rounded-xl">
+          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100/90 dark:bg-[#0b0e15] border border-slate-200/70 dark:border-white/[0.08] rounded-xl">
             {(
               [
                 { id: 'all', label: t(lang, 'allChats') },
                 { id: 'unread', label: t(lang, 'unreadFilterLabel') },
-                { id: 'gmail', label: t(lang, 'gmailTab') },
-                { id: 'nearby', label: 'BT/Code' },
               ] as const
             ).map((tab) => (
               <button
@@ -3655,91 +4377,13 @@ export default function App() {
                 className={`py-1.5 px-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate ${
                   filterTab === tab.id
                     ? 'bg-white dark:bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] shadow-xs'
-                    : 'text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 {tab.label}
               </button>
             ))}
           </div>
-        </div>
-
-        {/* Quick-Access Strip for BT / QR & Gemini AI */}
-        <div className="px-3 py-2 border-b border-slate-100 dark:border-[#24252c] grid grid-cols-2 gap-2 shrink-0 bg-slate-50/70 dark:bg-[#111216]/60">
-          <button
-            type="button"
-            onClick={() => {
-              unlockAudioNow();
-              setActiveChatId(null);
-              setBtInitialMode('bluetooth');
-              setWorkspaceView('bluetooth');
-            }}
-            className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-xl border text-left transition-all active:scale-[0.98] ${
-              workspaceView === 'bluetooth'
-                ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
-                : 'bg-white/90 dark:bg-[#191a1f]/80 border-slate-200/80 dark:border-[#2b2c33] text-slate-900 dark:text-[#f4f2f0] hover:border-[var(--looply-accent-border)]'
-            }`}
-          >
-            <span
-              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${
-                workspaceView === 'bluetooth'
-                  ? 'bg-white/20 text-current'
-                  : 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)]'
-              }`}
-            >
-              <Bluetooth className="w-4 h-4" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-bold leading-tight truncate">BT / QR</span>
-              <span
-                className={`block text-[10px] leading-tight truncate mt-0.5 ${
-                  workspaceView === 'bluetooth'
-                    ? 'opacity-80'
-                    : 'text-slate-500 dark:text-[#a6a4ad]'
-                }`}
-              >
-                {lang === 'bn' ? 'অফলাইন ও স্ক্যান' : 'Nearby & Scan'}
-              </span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              unlockAudioNow();
-              setActiveChatId(null);
-              setWorkspaceView('gemini');
-            }}
-            className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-xl border text-left transition-all active:scale-[0.98] ${
-              workspaceView === 'gemini'
-                ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
-                : 'bg-white/90 dark:bg-[#191a1f]/80 border-slate-200/80 dark:border-[#2b2c33] text-slate-900 dark:text-[#f4f2f0] hover:border-[var(--looply-accent-border)]'
-            }`}
-          >
-            <span
-              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${
-                workspaceView === 'gemini'
-                  ? 'bg-white/20'
-                  : 'bg-slate-100 dark:bg-[#111216] border border-slate-200/80 dark:border-[#2b2c33]'
-              }`}
-            >
-              <GeminiLogo variant="icon" size={18} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-bold leading-tight truncate">
-                {t(lang, 'geminiAssistantTitle')}
-              </span>
-              <span
-                className={`block text-[10px] leading-tight truncate mt-0.5 ${
-                  workspaceView === 'gemini'
-                    ? 'opacity-80'
-                    : 'text-slate-500 dark:text-[#a6a4ad]'
-                }`}
-              >
-                {lang === 'bn' ? 'স্মার্ট সহায়ক' : 'Smart Chat'}
-              </span>
-            </span>
-          </button>
         </div>
 
         {/* 24h Status / Stories Strip */}
@@ -3754,7 +4398,7 @@ export default function App() {
           }
 
           return (
-            <div className="px-3 py-2.5 border-b border-slate-100 dark:border-slate-900 flex items-center gap-3 overflow-x-auto shrink-0">
+            <div className="px-3 py-2.5 border-b border-slate-200/70 dark:border-white/[0.08] flex items-center gap-3 overflow-x-auto shrink-0">
               {/* My Status */}
               <div className="flex flex-col items-center gap-1 shrink-0">
                 <div className="relative">
@@ -3774,7 +4418,7 @@ export default function App() {
                     className={`relative overflow-hidden w-12 h-12 rounded-full p-0.5 flex items-center justify-center transition-transform active:scale-95 ${
                       myStatuses.length > 0
                         ? 'bg-gradient-to-tr from-blue-600 to-emerald-500'
-                        : 'border-2 border-dashed border-slate-300 dark:border-slate-700'
+                        : 'border-2 border-dashed border-slate-300 dark:border-white/20'
                     }`}
                     title={t(lang, 'myStatus')}
                   >
@@ -3783,10 +4427,10 @@ export default function App() {
                         src={publicProfile.photoUrl}
                         alt={publicProfile.displayName}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full rounded-full object-cover border border-white/75 dark:border-slate-800/80 ring-1 ring-slate-900/5"
+                        className="w-full h-full rounded-full object-cover border border-white/75 dark:border-[#0f131c] ring-1 ring-slate-900/5"
                       />
                     ) : (
-                      <div className="w-full h-full rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center font-bold text-sm border border-white/75 dark:border-slate-800/80">
+                      <div className="w-full h-full rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center font-bold text-sm border border-white/75 dark:border-[#0f131c]">
                         {publicProfile.displayName.slice(0, 1).toUpperCase()}
                       </div>
                     )}
@@ -3799,7 +4443,7 @@ export default function App() {
                     type="button"
                     onClick={() => setStatusCreateOpen(true)}
                     aria-label={t(lang, 'addStatus')}
-                    className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] flex items-center justify-center ring-2 ring-white dark:ring-slate-950"
+                    className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] flex items-center justify-center ring-2 ring-white dark:ring-[#0f131c]"
                   >
                     <Plus className="w-3 h-3" />
                   </button>
@@ -3844,18 +4488,18 @@ export default function App() {
                           src={first.imageData}
                           alt={statusAuthorName}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full rounded-full object-cover border-2 border-white dark:border-slate-950"
+                          className="w-full h-full rounded-full object-cover border-2 border-white dark:border-[#0f131c]"
                         />
                       ) : statusAuthorPhoto ? (
                         <img
                           src={statusAuthorPhoto}
                           alt={statusAuthorName}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full rounded-full object-cover border-2 border-white dark:border-slate-950"
+                          className="w-full h-full rounded-full object-cover border-2 border-white dark:border-[#0f131c]"
                         />
                       ) : (
                         <div
-                          className={`w-full h-full rounded-full flex items-center justify-center text-white font-bold text-sm border-2 border-white dark:border-slate-950 ${
+                          className={`w-full h-full rounded-full flex items-center justify-center text-white font-bold text-sm border-2 border-white dark:border-[#0f131c] ${
                             STATUS_GRADIENTS[first.bgGradient] || STATUS_GRADIENTS.blue
                           }`}
                         >
@@ -3864,8 +4508,8 @@ export default function App() {
                       )}
                       {showPres && (
                         <span
-                          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ring-white dark:ring-slate-950 ${
-                            online ? 'bg-emerald-500' : 'bg-red-500'
+                          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ring-white dark:ring-[#0f131c] ${
+                            online ? 'bg-emerald-500' : 'bg-rose-500'
                           }`}
                         />
                       )}
@@ -3880,6 +4524,34 @@ export default function App() {
           );
         })()}
 
+        {notifPermission === 'default' && !notifBannerDismissed && !isNativeApkRuntime() && (
+          <section className="mx-3 mt-2.5 px-3 py-2 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <BellRing className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
+              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 leading-snug line-clamp-2">
+                {t(lang, 'enableRealNotifsBanner')}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleRequestBgNotifications()}
+                className="px-2.5 py-1 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold whitespace-nowrap transition-colors"
+              >
+                {t(lang, 'enableRealNotifsAction')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNotifBannerDismissed(true)}
+                aria-label="Dismiss"
+                className="p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </section>
+        )}
+
         {/* Chat List with Blinking Green Online Ring + Red Offline Dot + Blinking Yellow Unread Dot */}
         <div
           className={`flex-1 min-h-0 px-3 pt-3 space-y-1 chat-list-scroll${
@@ -3888,7 +4560,7 @@ export default function App() {
         >
           {filteredChats.length === 0 && !(searchQuery.trim() && Array.from(searchQuery.trim()).length >= 3) ? (
             <div className="py-10 px-4 text-center space-y-3">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
                 {t(lang, 'noChatsTitle')}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -3900,7 +4572,7 @@ export default function App() {
                   setConnectModalTab('search');
                   setConnectModalOpen(true);
                 }}
-                className="min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                className="min-h-[40px] px-4 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 {t(lang, 'startFirstChat')}
@@ -3917,15 +4589,19 @@ export default function App() {
                 const isSelected = activeChatId === chat.id && workspaceView === 'chat';
                 const hasUnread = unreadChatIds.has(chat.id);
                 const isPinned = pinnedOrderMap.has(chat.id);
+                const chatTypers = activeTypersByChatId[chat.id] || [];
+                const isPeerTypingInList = chatTypers.length > 0;
                 return (
                   <div
                     key={chat.id}
                     className={`group relative w-full min-h-[64px] px-2 py-1.5 rounded-xl flex items-center gap-1.5 transition-colors border ${
                       isSelected
                         ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)]'
+                        : isPeerTypingInList
+                        ? 'bg-emerald-50/75 dark:bg-emerald-950/20 border-emerald-300/70 dark:border-emerald-700/40'
                         : isPinned
-                        ? 'bg-slate-50/90 dark:bg-[#191a1f]/70 border-slate-200/60 dark:border-[#24252c] hover:bg-slate-100/70 dark:hover:bg-[#1e1f26]'
-                        : 'border-transparent hover:bg-slate-100/70 dark:hover:bg-[#191a1f]/70'
+                        ? 'bg-slate-50/90 dark:bg-[#141924]/80 border-slate-200/70 dark:border-white/[0.07] hover:bg-slate-100/80 dark:hover:bg-[#181e2c]'
+                        : 'border-transparent hover:bg-slate-100/75 dark:hover:bg-[#141924]/70'
                     }`}
                   >
                     <button
@@ -3940,15 +4616,15 @@ export default function App() {
                         isOnline={showPres ? online : undefined}
                         hasUnread={hasUnread}
                         presenceTitle={presenceText}
-                        ringColorClass="ring-white dark:ring-[#15161b]"
+                        ringColorClass="ring-white dark:ring-[#0f131c]"
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <span
                             className={`text-sm truncate ${
                               hasUnread
-                                ? 'font-bold text-slate-950 dark:text-[#f4f2f0]'
-                                : 'font-semibold text-slate-900 dark:text-[#f4f2f0]'
+                                ? 'font-bold text-slate-950 dark:text-white'
+                                : 'font-semibold text-slate-900 dark:text-slate-100'
                             }`}
                           >
                             {name}
@@ -3963,7 +4639,7 @@ export default function App() {
                                 aria-label="New unread message"
                               />
                             )}
-                            <span className="text-[11px] text-slate-400 dark:text-[#777780] font-mono-tabular">
+                            <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono-tabular">
                               {formatTime(chat.lastMessageAt)}
                             </span>
                           </div>
@@ -3971,19 +4647,32 @@ export default function App() {
                         <div
                           className={`flex items-center gap-1.5 text-xs truncate mt-0.5 ${
                             hasUnread
-                              ? 'text-slate-800 dark:text-[#f4f2f0] font-medium'
-                              : 'text-slate-500 dark:text-[#a6a4ad]'
+                              ? 'text-slate-800 dark:text-slate-200 font-medium'
+                              : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
                           <span
                             className={`shrink-0 font-medium ${
-                              online ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-[#777780]'
+                              online ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-500'
                             }`}
                           >
                             {presenceText}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span className="truncate">{chat.lastMessageText}</span>
+                          <span className="truncate">
+                            {isPeerTypingInList ? (
+                              <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
+                                <span className="inline-flex items-center gap-[2px]" aria-hidden="true">
+                                  <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:0ms]" />
+                                  <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:140ms]" />
+                                  <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:280ms]" />
+                                </span>
+                                <span className="truncate">{t(lang, 'typingIndicator')}</span>
+                              </span>
+                            ) : (
+                              chat.lastMessageText
+                            )}
+                          </span>
                         </div>
                       </div>
                     </button>
@@ -4000,7 +4689,7 @@ export default function App() {
                       className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg shrink-0 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)] ${
                         isPinned
                           ? 'text-[var(--looply-accent-text)] bg-[var(--looply-accent-soft)] hover:opacity-90 opacity-100'
-                          : 'text-slate-400 hover:text-[var(--looply-accent-text)] hover:bg-slate-200/70 dark:hover:bg-[#1e1f26] opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                          : 'text-slate-400 hover:text-[var(--looply-accent-text)] hover:bg-slate-200/70 dark:hover:bg-[#181e2c] opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                       }`}
                     >
                       <Pin
@@ -4020,17 +4709,17 @@ export default function App() {
                 );
                 const discoverable = sidebarPeopleResults.filter((u) => !shownPeerUids.has(u.uid));
                 return (
-                  <div className="pt-2.5 mt-2 border-t border-slate-100 dark:border-slate-900 space-y-1.5">
+                  <div className="pt-2.5 mt-2 border-t border-slate-200/70 dark:border-white/[0.08] space-y-1.5">
                     <div className="px-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <span>{t(lang, 'peopleOnLoopLy')}</span>
                       {sidebarSearchingPeople && (
-                        <Loader2 className="w-3 h-3 animate-spin text-blue-600" />
+                        <Loader2 className="w-3 h-3 animate-spin text-[var(--looply-accent-text)]" />
                       )}
                     </div>
 
                     {discoverable.length === 0 && sidebarSearchingPeople ? (
                       <div className="py-4 px-2 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--looply-accent-text)]" />
                         <span>{t(lang, 'searchingPeople')}</span>
                       </div>
                     ) : discoverable.length === 0 && !sidebarSearchingPeople ? (
@@ -4045,7 +4734,7 @@ export default function App() {
                               setConnectModalTab('gmail');
                               setConnectModalOpen(true);
                             }}
-                            className="min-h-[36px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                            className="min-h-[36px] px-3.5 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-medium inline-flex items-center gap-1.5"
                           >
                             <Mail className="w-3.5 h-3.5" />
                             <span>{t(lang, 'cardGmailAction')}</span>
@@ -4067,19 +4756,19 @@ export default function App() {
                         return (
                           <div
                             key={`search-user-${person.uid}`}
-                            className="w-full min-h-[60px] px-2 py-1.5 rounded-xl bg-slate-50/75 dark:bg-slate-900/45 hover:bg-blue-50/70 dark:hover:bg-blue-950/30 border border-slate-200/70 dark:border-slate-800/70 flex items-center gap-2 transition-colors"
+                            className="w-full min-h-[60px] px-2 py-1.5 rounded-xl bg-slate-50/85 dark:bg-[#141924] hover:border-[var(--looply-accent-border)] border border-slate-200/75 dark:border-white/[0.08] flex items-center gap-2 transition-colors"
                           >
                             <button
                               type="button"
                               onClick={() => setPreviewedUser(person)}
-                              className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                              className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)]"
                             >
                               <UserAvatar
                                 name={person.displayName}
                                 photoUrl={person.photoUrl}
                                 size="md"
                                 isOnline={canSeePres ? online : undefined}
-                                ringColorClass="ring-white dark:ring-slate-950"
+                                ringColorClass="ring-white dark:ring-[#141924]"
                               />
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-1.5">
@@ -4101,7 +4790,7 @@ export default function App() {
                               type="button"
                               disabled={Boolean(startingSearchUid)}
                               onClick={() => void handleStartChatFromSearch(person)}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0 transition-colors"
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-[11px] font-semibold flex items-center gap-1 shrink-0 transition-colors"
                             >
                               {isBusy ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -4122,7 +4811,7 @@ export default function App() {
         </div>
 
         {/* Bottom Profile Bar (Desktop) & Good Conversations Footer */}
-        <div className="hidden md:flex flex-col border-t border-slate-200/80 dark:border-[#24252c] shrink-0">
+        <div className="hidden md:flex flex-col border-t border-slate-200/80 dark:border-white/[0.08] shrink-0">
           <div className="px-3 py-2 flex items-center justify-between gap-2">
             <button
               type="button"
@@ -4130,26 +4819,42 @@ export default function App() {
                 setProfileModalTab('profile');
                 setProfileModalOpen(true);
               }}
-              className="flex-1 min-w-0 flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#1e1f26] text-left transition-colors"
+              className="flex-1 min-w-0 flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181e2c] text-left transition-colors"
             >
               <UserAvatar
                 name={publicProfile.displayName}
                 photoUrl={publicProfile.photoUrl}
                 size="sm"
                 isOnline={publicProfile.showOnlineStatus !== false}
-                ringColorClass="ring-white dark:ring-[#15161b]"
+                ringColorClass="ring-white dark:ring-[#0f131c]"
               />
               <div className="min-w-0">
-                <div className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0] truncate">
-                  {publicProfile.displayName}
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate flex items-center gap-1.5">
+                  <span className="truncate">{publicProfile.displayName}</span>
+                  {tabIsolatedAuth && (
+                    <span
+                      title={t(lang, 'tabIsolatedActiveBadge')}
+                      className="shrink-0 w-2 h-2 rounded-full bg-emerald-500"
+                    />
+                  )}
                 </div>
-                <div className="text-xs text-slate-500 dark:text-[#a6a4ad] truncate">
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {publicProfile.bio?.trim()
                     ? publicProfile.bio
                     : privateInfo.email}
                 </div>
               </div>
             </button>
+            <a
+              href={buildIsolatedTabUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={t(lang, 'openSecondAccountTabBtn')}
+              aria-label={t(lang, 'openSecondAccountTabBtn')}
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-[var(--looply-accent-text)] shrink-0 transition-colors"
+            >
+              <UserPlus className="w-4 h-4" />
+            </a>
             <button
               type="button"
               onClick={() => {
@@ -4157,30 +4862,30 @@ export default function App() {
                 setProfileModalOpen(true);
               }}
               aria-label="Settings"
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-900 dark:hover:text-[#f4f2f0] shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-900 dark:hover:text-slate-100 shrink-0 transition-colors"
             >
               <Settings className="w-4 h-4" />
             </button>
           </div>
-          <div className="px-4 pb-2 text-[11px] font-medium text-slate-400 dark:text-[#777780] tracking-wide">
+          <div className="px-4 pb-2 text-[11px] font-medium text-slate-400 dark:text-slate-500 tracking-wide">
             {t(lang, 'goodConversationsNote')}
           </div>
         </div>
 
-        {/* Bottom Action Dock (Mobile): Keep Chats & New Chat on Left Side when floating badge exists */}
-        <div className="md:hidden shrink-0 bg-white/90 dark:bg-[#15161b]/95 backdrop-blur-xl border-t border-slate-200/80 dark:border-[#24252c] chat-dock-container">
+        {/* Bottom Action Dock (Mobile): Chats, New Chat & Wi-Fi / BT */}
+        <div className="md:hidden shrink-0 bg-white/92 dark:bg-[#0f131c]/95 backdrop-blur-2xl border-t border-slate-200/80 dark:border-white/[0.08] chat-dock-container">
           <nav
             className={`h-14 sm:h-16 ${
-              hasNetlifyBadge ? 'w-[54%] md:w-full' : 'w-full'
-            } grid grid-cols-2 items-center`}
+              hasNetlifyBadge ? 'w-[68%] md:w-full' : 'w-full'
+            } grid grid-cols-3 items-center`}
           >
             <button
               type="button"
               onClick={() => setWorkspaceView('hub')}
               className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 workspaceView === 'hub'
-                  ? 'text-[#3f6212] dark:text-[#d2f885]'
-                  : 'text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                  ? 'text-[var(--looply-accent-text)]'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
               <MessageSquarePlus className="w-5 h-5" />
@@ -4193,10 +4898,27 @@ export default function App() {
                 setConnectModalTab('search');
                 setConnectModalOpen(true);
               }}
-              className="h-full flex flex-col items-center justify-center gap-0.5 text-slate-600 dark:text-[#a6a4ad] hover:text-[#3f6212] dark:hover:text-[#d2f885] transition-colors"
+              className="h-full flex flex-col items-center justify-center gap-0.5 text-slate-600 dark:text-slate-400 hover:text-[var(--looply-accent-text)] transition-colors"
             >
               <UserPlus className="w-5 h-5" />
               <span className="text-[10px] font-medium whitespace-nowrap">{t(lang, 'newChat')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudioNow();
+                setActiveChatId(null);
+                setBtInitialMode('wifi');
+                setWorkspaceView('bluetooth');
+              }}
+              className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                workspaceView === 'bluetooth'
+                  ? 'text-[var(--looply-accent-text)]'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-[var(--looply-accent-text)]'
+              }`}
+            >
+              <Wifi className="w-5 h-5" />
+              <span className="text-[10px] font-medium whitespace-nowrap">Wi-Fi / BT</span>
             </button>
           </nav>
         </div>
@@ -4206,7 +4928,7 @@ export default function App() {
       <main
         className={`${
           isMobileDetailActive ? 'flex' : 'hidden md:flex'
-        } flex-1 min-w-0 min-h-0 flex-col h-full bg-[#f3f4f0] dark:bg-[#0c0d10] overflow-hidden`}
+        } flex-1 min-w-0 min-h-0 flex-col h-full bg-[#f6f8fc] dark:bg-[#080a0f] overflow-hidden`}
       >
         <AnimatePresence mode="wait">
         {workspaceView === 'bluetooth' ? (
@@ -4231,21 +4953,6 @@ export default function App() {
               }}
             />
           </motion.div>
-        ) : workspaceView === 'gemini' ? (
-          <motion.div
-            key="view-gemini"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="flex-1 min-h-0 min-w-0 flex flex-col h-full overflow-hidden"
-          >
-            <GeminiChatPanel
-              lang={lang}
-              userName={publicProfile.displayName}
-              onClose={() => setWorkspaceView('hub')}
-            />
-          </motion.div>
         ) : workspaceView === 'chat' && activeChat ? (
           <motion.div
             key={`view-chat-${activeChat.id}`}
@@ -4268,7 +4975,7 @@ export default function App() {
               const file = e.dataTransfer.files?.[0];
               if (file) void handleAttachmentPicked(file);
             }}
-            className="relative flex-1 min-h-0 min-w-0 flex flex-col h-full bg-[#f3f4f0] dark:bg-[#0c0d10] overflow-hidden"
+            className="relative flex-1 min-h-0 min-w-0 flex flex-col h-full bg-[#f4f6fb] dark:bg-[#080a0f] overflow-hidden"
           >
             {/* Drag & Drop File Overlay */}
             <AnimatePresence>
@@ -4278,10 +4985,10 @@ export default function App() {
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.14 }}
-                  className="absolute inset-0 z-30 bg-[#3f6212]/15 dark:bg-[#d2f885]/12 border-2 border-dashed border-[#3f6212] dark:border-[#d2f885] rounded-2xl m-3 flex flex-col items-center justify-center gap-2 pointer-events-none"
+                  className="absolute inset-0 z-30 bg-[var(--looply-accent-soft)] border-2 border-dashed border-[var(--looply-accent)] rounded-2xl m-3 flex flex-col items-center justify-center gap-2 pointer-events-none"
                 >
-                  <Upload className="w-8 h-8 text-[#3f6212] dark:text-[#d2f885]" />
-                  <p className="text-sm font-semibold text-[#3f6212] dark:text-[#d2f885]">
+                  <Upload className="w-8 h-8 text-[var(--looply-accent-text)]" />
+                  <p className="text-sm font-semibold text-[var(--looply-accent-text)]">
                     {t(lang, 'dropHere')}
                   </p>
                 </motion.div>
@@ -4300,7 +5007,7 @@ export default function App() {
               const activePresenceText = formatPresenceLabel(activePeer, lang, nowTick, true);
               const canCallPeer = activeChat.participantIds.length >= 2 && !isActivePeerBlocked;
               return (
-                <header className="px-2.5 sm:px-6 py-2.5 sm:py-3 border-b border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#15161b]/88 backdrop-blur-xl flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
+                <header className="px-2.5 sm:px-6 py-2.5 sm:py-3 border-b border-slate-200/80 dark:border-white/[0.08] bg-white/90 dark:bg-[#0f131c]/90 backdrop-blur-2xl flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
                   <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
                     <button
                       type="button"
@@ -4309,7 +5016,7 @@ export default function App() {
                         setWorkspaceView('hub');
                       }}
                       aria-label={t(lang, 'backBtn')}
-                      className="min-h-[38px] min-w-[38px] sm:min-h-[40px] px-2 sm:px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-transparent dark:border-[#2b2c33] hover:bg-slate-200 dark:hover:bg-[#22232b] text-slate-700 dark:text-[#f4f2f0] text-xs font-semibold shrink-0 transition-colors"
+                      className="min-h-[38px] min-w-[38px] sm:min-h-[40px] px-2 sm:px-2.5 flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 dark:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08] hover:bg-slate-200/80 dark:hover:bg-[#1f2738] text-slate-700 dark:text-slate-100 text-xs font-semibold shrink-0 transition-colors"
                     >
                       <ArrowLeft className="w-4 h-4 shrink-0" />
                       <span className="hidden sm:inline">{t(lang, 'backBtn')}</span>
@@ -4318,7 +5025,7 @@ export default function App() {
                       type="button"
                       onClick={() => setPeerProfileModalOpen(true)}
                       title={t(lang, 'viewProfile')}
-                      className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 text-left rounded-xl p-1 -m-1 hover:bg-slate-100/80 dark:hover:bg-slate-900/70 transition-colors"
+                      className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 text-left rounded-xl p-1 -m-1 hover:bg-slate-100/80 dark:hover:bg-[#141924] transition-colors"
                     >
                       <UserAvatar
                         name={getChatDisplayName(activeChat)}
@@ -4326,19 +5033,29 @@ export default function App() {
                         size="md"
                         isOnline={canSeeActivePres ? activePeerOnline : undefined}
                         presenceTitle={activePresenceText}
-                        ringColorClass="ring-white dark:ring-slate-950"
+                        ringColorClass="ring-white dark:ring-[#0f131c]"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                             {getChatDisplayName(activeChat)}
                           </h2>
                           {mutedChatIds.includes(activeChat.id) && (
                             <BellOff className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-label={t(lang, 'mutedBadge')} />
                           )}
                         </div>
-                        {activePeerTypers.length > 0 ? (
-                          <div className="text-xs font-medium text-blue-600 dark:text-blue-400 flex items-center gap-1.5 truncate">
+                        {activePeerTypers.length > 0 ? (() => {
+                          const leadTyper = activePeerTypers[0];
+                          const leadTyperProfile = peerProfiles[leadTyper.uid] || activePeer;
+                          return (
+                          <div className="text-xs font-medium text-[var(--looply-accent-text)] flex items-center gap-1.5 truncate">
+                            <UserAvatar
+                              name={leadTyper.displayName}
+                              photoUrl={leadTyperProfile?.photoUrl}
+                              size="xs"
+                              className="!w-4 !h-4 [&>div]:!text-[9px] shrink-0"
+                              ringColorClass="ring-white dark:ring-[#0f131c]"
+                            />
                             <span className="truncate">
                               {activePeerTypers.map((p) => p.displayName).join(', ')}{' '}
                               {lang === 'bn' ? 'লিখছেন...' : 'is typing...'}
@@ -4349,12 +5066,13 @@ export default function App() {
                                   key={d}
                                   animate={{ y: [0, -2.5, 0] }}
                                   transition={{ duration: 0.7, repeat: Infinity, delay: d * 0.14 }}
-                                  className="w-1 h-1 rounded-full bg-blue-600 dark:bg-blue-400"
+                                  className="w-1 h-1 rounded-full bg-[var(--looply-accent-text)]"
                                 />
                               ))}
                             </span>
                           </div>
-                        ) : (
+                          );
+                        })() : (
                           <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
                             {activePeer && (
                               <>
@@ -4363,7 +5081,7 @@ export default function App() {
                                     activePeerOnline
                                       ? 'text-emerald-600 dark:text-emerald-400 font-medium shrink-0'
                                       : canSeeActivePres
-                                      ? 'text-red-500 dark:text-red-400 font-medium shrink-0'
+                                      ? 'text-rose-500 dark:text-rose-400 font-medium shrink-0'
                                       : 'text-slate-400 dark:text-slate-500 font-medium shrink-0'
                                   }
                                 >
@@ -4424,7 +5142,7 @@ export default function App() {
                       className={`min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] rounded-xl border flex items-center justify-center transition-colors ${
                         inChatSearchOpen
                           ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)] text-[var(--looply-accent-text)]'
-                          : 'bg-slate-100/80 dark:bg-[#191a1f] border-transparent dark:border-[#2b2c33] text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                          : 'bg-slate-100/90 dark:bg-[#141924] border-slate-200/70 dark:border-white/[0.08] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                       }`}
                     >
                       <Search className="w-4 h-4 shrink-0" />
@@ -4449,7 +5167,7 @@ export default function App() {
                           onClick={() => handleStartCall(activeChat, 'video')}
                           title={t(lang, 'videoCall')}
                           aria-label={t(lang, 'videoCall')}
-                          className="min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] hover:bg-slate-200 dark:hover:bg-[#24262f] text-slate-800 dark:text-[#f4f2f0] flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors"
+                          className="min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-200/80 dark:hover:bg-[#181e2c] text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors"
                         >
                           <Video className="w-4 h-4 shrink-0" />
                           <span className="hidden 2xl:inline">{t(lang, 'videoCall')}</span>
@@ -4465,7 +5183,7 @@ export default function App() {
                       className={`hidden xl:flex min-h-[40px] min-w-[40px] rounded-xl border items-center justify-center transition-colors ${
                         desktopDetailsOpen
                           ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)] text-[var(--looply-accent-text)]'
-                          : 'bg-slate-100/80 dark:bg-[#191a1f] border-transparent dark:border-[#2b2c33] text-slate-600 dark:text-[#a6a4ad] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                          : 'bg-slate-100/90 dark:bg-[#141924] border-slate-200/70 dark:border-white/[0.08] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                       }`}
                     >
                       <PanelRight className="w-4 h-4 shrink-0" />
@@ -4497,6 +5215,24 @@ export default function App() {
                                 sending: false,
                                 error: '',
                               });
+                              if (!savedEmail) {
+                                void fetchAllChatParticipantEmails([activeChat.id], publicProfile.uid).then(
+                                  (map) => {
+                                    const found = map[activeChat.id];
+                                    if (found) {
+                                      setPeerEmailsByChat((prev) => ({
+                                        ...prev,
+                                        [activeChat.id]: found,
+                                      }));
+                                      setOfflineEmailPrompt((prev) =>
+                                        prev && prev.chatId === activeChat.id && !prev.toEmail
+                                          ? { ...prev, toEmail: found, editingEmail: false }
+                                          : prev
+                                      );
+                                    }
+                                  }
+                                );
+                              }
                             }}
                             title={t(lang, 'notifyViaEmail')}
                             aria-label={t(lang, 'notifyViaEmail')}
@@ -4509,7 +5245,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => copyChatInviteLink(activeChat)}
-                          className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl border border-slate-200 dark:border-[#2b2c33] hover:bg-slate-50 dark:hover:bg-[#1e1f26] text-xs font-medium text-slate-700 dark:text-[#f4f2f0] flex items-center gap-1 whitespace-nowrap"
+                          className="min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-50 dark:hover:bg-[#181e2c] text-xs font-medium text-slate-700 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap"
                         >
                           {copiedInviteId === activeChat.id ? (
                             <>
@@ -4539,6 +5275,34 @@ export default function App() {
               );
             })()}
 
+            {notifPermission === 'default' && !notifBannerDismissed && !isNativeApkRuntime() && (
+              <div className="md:hidden mx-2.5 mt-2 px-3 py-2 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <BellRing className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
+                  <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 leading-snug line-clamp-2">
+                    {t(lang, 'enableRealNotifsBanner')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestBgNotifications()}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold whitespace-nowrap transition-colors"
+                  >
+                    {t(lang, 'enableRealNotifsAction')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotifBannerDismissed(true)}
+                    aria-label="Dismiss"
+                    className="p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Collapsible In-Chat Search Bar */}
             <AnimatePresence>
               {inChatSearchOpen && (
@@ -4547,20 +5311,20 @@ export default function App() {
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
                   transition={{ duration: 0.14 }}
-                  className="overflow-hidden border-b border-slate-200/80 dark:border-[#24252c] bg-white/80 dark:bg-[#15161b]/85 backdrop-blur-xl shrink-0"
+                  className="overflow-hidden border-b border-slate-200/80 dark:border-white/[0.08] bg-white/88 dark:bg-[#0f131c]/90 backdrop-blur-xl shrink-0"
                 >
                   <div className="px-4 sm:px-6 py-2 flex items-center gap-2">
-                    <Search className="w-4 h-4 text-slate-400 dark:text-[#777780] shrink-0" />
+                    <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
                     <input
                       type="text"
                       value={inChatSearchQuery}
                       onChange={(e) => setInChatSearchQuery(e.target.value)}
                       placeholder={t(lang, 'inChatSearchBtn') + '...'}
                       autoFocus
-                      className="flex-1 min-h-[34px] px-2 bg-transparent text-xs text-slate-900 dark:text-[#f4f2f0] placeholder:text-slate-400 dark:placeholder:text-[#777780] focus:outline-none"
+                      className="flex-1 min-h-[34px] px-2 bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
                     />
                     {inChatSearchQuery.trim() && (
-                      <span className="text-[11px] font-mono-tabular text-[#3f6212] dark:text-[#d2f885] shrink-0">
+                      <span className="text-[11px] font-mono-tabular text-[var(--looply-accent-text)] shrink-0">
                         {
                           renderedMessages.filter((m) =>
                             `${m.text || ''} ${m.attachmentName || ''}`
@@ -4577,7 +5341,7 @@ export default function App() {
                         setInChatSearchOpen(false);
                       }}
                       aria-label="Close search"
-                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1e1f26]"
+                      className="min-h-[30px] min-w-[30px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -4588,18 +5352,19 @@ export default function App() {
 
             {/* Pending Gmail Auto-Delivery Info Strip */}
             {activeChat.channel === 'gmail' && activeChat.participantIds.length === 1 && (
-              <div className="px-4 sm:px-6 py-2 bg-lime-50/90 dark:bg-[#30332a]/60 border-b border-lime-200/70 dark:border-[#d2f885]/20 text-xs text-[#3f6212] dark:text-[#d2f885] flex items-center gap-2 shrink-0">
+              <div className="px-4 sm:px-6 py-2 bg-[var(--looply-accent-soft)] border-b border-[var(--looply-accent-border)] text-xs text-[var(--looply-accent-text)] flex items-center gap-2 shrink-0">
                 <Mail className="w-3.5 h-3.5 shrink-0" />
                 <span className="leading-snug">{t(lang, 'pendingAutoDeliverNote')}</span>
               </div>
             )}
 
-            {/* Message Feed + Scroll Up/Down Arrows & New Message Button */}
-            <div className="relative flex-1 flex flex-col overflow-hidden min-h-0">
+            {/* Message Feed & New Message Button */}
+            <div className="relative flex-1 flex flex-col overflow-hidden min-h-0 chat-wallpaper-surface">
+              <div className="chat-wallpaper-layer" aria-hidden="true" />
               <div
                 ref={setFeedScrollNode}
                 onScroll={handleFeedScroll}
-                className="flex-1 overflow-y-auto pl-3.5 pr-2.5 sm:pl-6 sm:pr-3.5 pt-5 pb-14 space-y-3 bg-[#f3f4f0]/65 dark:bg-[#0c0d10]"
+                className="relative z-[1] flex-1 overflow-y-auto px-2.5 sm:px-5 pt-3 pb-1.5 space-y-2.5"
               >
                 {(() => {
                   const qChat = inChatSearchQuery.trim().toLowerCase();
@@ -4611,7 +5376,7 @@ export default function App() {
                   if (visibleFeedMessages.length === 0) {
                     return (
                   <div className="h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto space-y-4">
-                    <p className="text-sm text-slate-500 dark:text-[#a6a4ad]">
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
                       {qChat
                         ? t(lang, 'noPeopleFound')
                         : `Start chatting with ${getChatDisplayName(activeChat)}.${
@@ -4629,7 +5394,7 @@ export default function App() {
                             key={quick}
                             type="button"
                             onClick={() => handleSendMessage(undefined, quick)}
-                            className="px-3.5 py-2 rounded-xl bg-white/90 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] hover:border-[#3f6212] dark:hover:border-[#d2f885] text-xs font-medium text-slate-700 dark:text-[#f4f2f0] transition-colors"
+                            className="px-3.5 py-2 rounded-xl bg-white/95 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)] text-xs font-medium text-slate-700 dark:text-slate-100 transition-colors"
                           >
                             {quick}
                           </button>
@@ -4709,21 +5474,29 @@ export default function App() {
 
                 {/* Real-time Animated Peer Typing Indicator */}
                 <AnimatePresence>
-                  {activePeerTypers.length > 0 && (
+                  {activePeerTypers.length > 0 && (() => {
+                    const leadTyper = activePeerTypers[0];
+                    const leadTyperProfile =
+                      peerProfiles[leadTyper.uid] || getChatPeerProfile(activeChat);
+                    return (
                     <motion.div
                       key="peer-typing-bubble"
                       initial={{ opacity: 0, y: 10, scale: 0.94 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 6, scale: 0.96 }}
                       transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-                      className="flex items-center gap-2 pt-1"
+                      className="flex items-center gap-2 pt-0.5"
                     >
-                      <div className="px-4 py-2.5 rounded-2xl bg-white/90 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] flex items-center gap-2.5 shadow-sm">
-                        <span className="w-6 h-6 rounded-full bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] text-[11px] font-bold flex items-center justify-center shrink-0">
-                          {activePeerTypers[0].displayName.slice(0, 1).toUpperCase()}
-                        </span>
-                        <span className="text-xs font-medium text-slate-600 dark:text-[#a6a4ad]">
-                          {activePeerTypers[0].displayName}
+                      <div className="px-3.5 py-2 rounded-2xl bg-white/95 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] flex items-center gap-2 shadow-sm">
+                        <UserAvatar
+                          name={leadTyper.displayName}
+                          photoUrl={leadTyperProfile?.photoUrl}
+                          size="xs"
+                          className="!w-6 !h-6 [&>div]:!text-[11px] shrink-0"
+                          ringColorClass="ring-white dark:ring-[#141924]"
+                        />
+                        <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                          {leadTyper.displayName}
                         </span>
                         <span className="flex items-center gap-1" aria-label="typing">
                           {[0, 1, 2].map((dot) => (
@@ -4744,35 +5517,12 @@ export default function App() {
                         </span>
                       </div>
                     </motion.div>
-                  )}
+                    );
+                  })()}
                 </AnimatePresence>
 
-                <div ref={messagesEndRef} />
+                <div ref={messagesEndRef} className="!mt-0 h-0" aria-hidden="true" />
               </div>
-
-              {/* Jump-to-Top & Jump-to-Bottom Scroll Arrow Controls */}
-              {renderedMessages.length > 0 && (
-                <div className="absolute bottom-2.5 right-2.5 z-20 flex flex-col gap-1">
-                  <button
-                    type="button"
-                    onClick={() => scrollFeedToTop(true)}
-                    aria-label={t(lang, 'scrollToTopLabel')}
-                    title={t(lang, 'scrollToTopLabel')}
-                    className="w-8 h-8 rounded-xl bg-white/90 dark:bg-[#191a1f]/90 backdrop-blur-md border border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-[var(--looply-accent-soft)] hover:text-[var(--looply-accent-text)] shadow-md flex items-center justify-center transition-colors"
-                  >
-                    <ArrowUp className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => scrollFeedToBottom(true)}
-                    aria-label={t(lang, 'scrollToBottomLabel')}
-                    title={t(lang, 'scrollToBottomLabel')}
-                    className="w-8 h-8 rounded-xl bg-white/90 dark:bg-[#191a1f]/90 backdrop-blur-md border border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-[var(--looply-accent-soft)] hover:text-[var(--looply-accent-text)] shadow-md flex items-center justify-center transition-colors"
-                  >
-                    <ArrowDown className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
 
               {/* Floating 'New Message' Action Button when user is scrolled up */}
               <AnimatePresence>
@@ -4807,7 +5557,7 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 4 }}
                   transition={{ duration: 0.14 }}
-                  className="px-4 sm:px-6 py-2 bg-slate-100 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs"
+                  className="px-4 sm:px-6 py-2 bg-slate-100/90 dark:bg-[#0f131c] border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3 text-xs"
                 >
                   <div className="min-w-0 truncate text-slate-600 dark:text-slate-300">
                     <span className="font-semibold">{t(lang, 'replyingTo')}: </span>
@@ -4822,7 +5572,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setReplyingTo(null)}
-                    className="text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0 font-medium"
+                    className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 shrink-0 font-medium"
                   >
                     {t(lang, 'cancel')}
                   </button>
@@ -4838,19 +5588,19 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 4 }}
                   transition={{ duration: 0.15 }}
-                  className="px-4 sm:px-6 py-2.5 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
+                  className="px-4 sm:px-6 py-2.5 bg-slate-50/90 dark:bg-[#0f131c] border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3"
                 >
                   {uploadProgress !== null ? (
                     <div className="flex-1 flex items-center gap-3">
-                      <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />
+                      <div className="w-4 h-4 border-2 border-[var(--looply-accent)] border-t-transparent rounded-full animate-spin shrink-0" />
                       <div className="flex-1 space-y-1">
                         <div className="flex justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
                           <span>{t(lang, 'uploadingFile')}</span>
                           <span className="font-mono-tabular">{uploadProgress}%</span>
                         </div>
-                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-[#141924] overflow-hidden">
                           <div
-                            className="h-full bg-blue-600 transition-all duration-200"
+                            className="h-full bg-[var(--looply-accent)] transition-all duration-200"
                             style={{ width: `${uploadProgress}%` }}
                           />
                         </div>
@@ -4858,7 +5608,7 @@ export default function App() {
                     </div>
                   ) : preparingAttachment ? (
                     <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+                      <div className="w-4 h-4 border-2 border-[var(--looply-accent)] border-t-transparent rounded-full animate-spin" />
                       <span>Preparing upload...</span>
                     </div>
                   ) : pendingAttachment ? (
@@ -4869,14 +5619,14 @@ export default function App() {
                             src={pendingAttachment.attachmentData}
                             alt={pendingAttachment.attachmentName}
                             referrerPolicy="no-referrer"
-                            className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            className="w-11 h-11 rounded-xl object-cover border border-slate-200/80 dark:border-white/[0.08] shrink-0"
                           />
                         ) : pendingAttachment.attachmentMime.startsWith('video/') ? (
-                          <div className="w-10 h-10 rounded-xl bg-violet-600/10 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+                          <div className="w-10 h-10 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
                             <Film className="w-5 h-5" />
                           </div>
                         ) : (
-                          <div className="w-10 h-10 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                          <div className="w-10 h-10 rounded-xl bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                             <FileText className="w-5 h-5" />
                           </div>
                         )}
@@ -4893,7 +5643,7 @@ export default function App() {
                         type="button"
                         onClick={() => setPendingAttachment(null)}
                         aria-label="Remove attachment"
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800 shrink-0"
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-[#181e2c] shrink-0"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -4911,14 +5661,14 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 4 }}
                   transition={{ duration: 0.14 }}
-                  className="px-4 sm:px-6 py-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 overflow-x-auto"
+                  className="px-4 sm:px-6 py-2 bg-white/95 dark:bg-[#0f131c] border-t border-slate-200/80 dark:border-white/[0.08] flex items-center gap-2 overflow-x-auto"
                 >
                   {QUICK_EMOJIS.map((em) => (
                     <button
                       key={em}
                       type="button"
                       onClick={() => handleComposerChange(messageInput + em)}
-                      className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-lg flex items-center justify-center"
+                      className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 dark:hover:bg-[#181e2c] text-lg flex items-center justify-center"
                     >
                       {em}
                     </button>
@@ -4928,7 +5678,7 @@ export default function App() {
             </AnimatePresence>
 
             {chatError && (
-              <div className="px-4 sm:px-6 py-2 bg-red-50 dark:bg-red-950/40 border-t border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+              <div className="px-4 sm:px-6 py-2 bg-rose-50 dark:bg-rose-950/40 border-t border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
                 <span>{chatError}</span>
                 <button
                   type="button"
@@ -4953,6 +5703,17 @@ export default function App() {
               }}
             />
             <input
+              ref={videoInputRef}
+              type="file"
+              accept="video/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void handleAttachmentPicked(file);
+              }}
+            />
+            <input
               ref={fileInputRef}
               type="file"
               accept="*/*"
@@ -4966,7 +5727,7 @@ export default function App() {
 
             {/* Organized 2-Row Composer Dock (or Blocked Contact Banner) */}
             <div
-              className={`relative z-30 overflow-visible border-t border-slate-200/80 dark:border-[#24252c] bg-white/90 dark:bg-[#15161b]/90 backdrop-blur-xl shrink-0 chat-composer-container${
+              className={`relative z-30 overflow-visible border-t border-slate-200/80 dark:border-white/[0.08] bg-white/92 dark:bg-[#0f131c]/92 backdrop-blur-2xl shrink-0 chat-composer-container${
                 hasNetlifyBadge ? ' has-netlify-badge' : ''
               }`}
             >
@@ -5006,9 +5767,9 @@ export default function App() {
                         animate={{ opacity: 1, y: 0, scale: 1 }}
                         exit={{ opacity: 0, y: 6, scale: 0.96 }}
                         transition={{ duration: 0.14 }}
-                        className="absolute bottom-full left-0 mb-2.5 z-50 w-64 max-w-[calc(100vw-24px)] rounded-2xl bg-white/95 dark:bg-[#191a1f]/98 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] shadow-2xl p-1.5 space-y-1"
+                        className="absolute bottom-full left-0 mb-2.5 z-50 w-64 max-w-[calc(100vw-24px)] rounded-2xl glass-panel border border-slate-200/80 dark:border-white/[0.08] shadow-2xl p-1.5 space-y-1"
                       >
-                        <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#777780]">
+                        <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                           {t(lang, 'photoSourceTitle')}
                         </div>
                         <button
@@ -5017,7 +5778,7 @@ export default function App() {
                             setPhotoMenuOpen(false);
                             imageInputRef.current?.click();
                           }}
-                          className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-[#22242c] text-left flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] transition-colors"
+                          className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181e2c] text-left flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
                         >
                           <span className="w-8 h-8 rounded-lg bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                             <ImagePlus className="w-4 h-4" />
@@ -5030,7 +5791,7 @@ export default function App() {
                             setPhotoMenuOpen(false);
                             setChatCameraOpen(true);
                           }}
-                          className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-[#22242c] text-left flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] transition-colors"
+                          className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181e2c] text-left flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
                         >
                           <span className="w-8 h-8 rounded-lg bg-emerald-600/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                             <Camera className="w-4 h-4" />
@@ -5049,10 +5810,10 @@ export default function App() {
                       title={t(lang, 'photoSourceTitle')}
                       aria-label={t(lang, 'photoSourceTitle')}
                       aria-expanded={photoMenuOpen}
-                      className={`min-h-[36px] px-2.5 rounded-xl border flex items-center gap-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      className={`min-h-[36px] px-2.5 rounded-xl border flex items-center gap-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 touch-manipulation ${
                         photoMenuOpen
                           ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
-                          : 'bg-slate-100 dark:bg-[#191a1f] border-transparent dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-200 dark:hover:bg-[#22242c]'
+                          : 'bg-slate-100/90 dark:bg-[#141924] border-slate-200/70 dark:border-white/[0.08] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-[#181e2c]'
                       }`}
                     >
                       <ImagePlus
@@ -5065,12 +5826,23 @@ export default function App() {
                     <motion.button
                       type="button"
                       whileTap={{ scale: 0.92 }}
+                      onClick={() => videoInputRef.current?.click()}
+                      title={t(lang, 'videoBtn')}
+                      aria-label={t(lang, 'videoBtn')}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-slate-100/90 dark:bg-[#141924] border border-slate-200/70 dark:border-white/[0.08] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-[#181e2c] flex items-center gap-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 touch-manipulation"
+                    >
+                      <Film className="w-3.5 h-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                      <span>{t(lang, 'videoBtn')}</span>
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.92 }}
                       onClick={() => setShowEmojiPicker((v) => !v)}
                       aria-label="Toggle emojis"
-                      className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors shrink-0 ${
+                      className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border transition-colors shrink-0 touch-manipulation ${
                         showEmojiPicker
-                          ? 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border border-[var(--looply-accent-border)]'
-                          : 'bg-slate-100 dark:bg-[#191a1f] border border-transparent dark:border-[#2b2c33] text-slate-600 dark:text-[#a6a4ad] hover:bg-slate-200 dark:hover:bg-[#22242c]'
+                          ? 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border-[var(--looply-accent-border)]'
+                          : 'bg-slate-100/90 dark:bg-[#141924] border-slate-200/70 dark:border-white/[0.08] text-slate-600 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-[#181e2c]'
                       }`}
                     >
                       <Smile className="w-4 h-4" />
@@ -5081,7 +5853,7 @@ export default function App() {
                       onClick={() => fileInputRef.current?.click()}
                       title={t(lang, 'uploadFile')}
                       aria-label={t(lang, 'uploadFile')}
-                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-transparent dark:border-[#2b2c33] text-emerald-600 dark:text-emerald-400 hover:bg-slate-200 dark:hover:bg-[#22242c] transition-colors shrink-0"
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-slate-100/90 dark:bg-[#141924] border border-slate-200/70 dark:border-white/[0.08] text-emerald-600 dark:text-emerald-400 hover:bg-slate-200/80 dark:hover:bg-[#181e2c] transition-colors shrink-0 touch-manipulation"
                     >
                       <Paperclip className="w-4 h-4 shrink-0" />
                     </motion.button>
@@ -5090,32 +5862,50 @@ export default function App() {
 
                 {/* Row 2 (Bottom): Full-width Message Input / Live Voice Waveform + Voice Button + Send Button */}
                 {isRecordingVoice ? (
-                  <div className="flex items-center gap-2 p-2 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70">
-                    <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0 ml-1" />
-                    <span className="text-xs font-mono-tabular font-bold text-red-600 dark:text-red-400 shrink-0">
+                  <div className="flex items-center gap-2 p-2 rounded-2xl bg-rose-50/90 dark:bg-rose-950/45 border border-rose-200/90 dark:border-rose-900/60">
+                    <div
+                      className="w-8 h-8 rounded-xl bg-rose-500/15 dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0 transition-transform duration-75"
+                      style={{ transform: `scale(${1 + voicePeakLevel * 0.16})` }}
+                    >
+                      <AudioLines className="w-4 h-4 animate-pulse" />
+                    </div>
+                    <span className="text-xs font-mono-tabular font-bold text-rose-600 dark:text-rose-400 shrink-0 min-w-[34px]">
                       {Math.floor(voiceRecordSeconds / 60)}:
                       {(voiceRecordSeconds % 60).toString().padStart(2, '0')}
                     </span>
-                    {/* Live Real-Time AnalyserNode Frequency Waveform Graph */}
+                    {/* Live Voice Loudness Graph (RMS amplitude + vocal band scrolling meter) */}
                     <div
                       role="img"
-                      aria-label={t(lang, 'liveWaveLabel')}
-                      className="flex-1 min-w-[60px] h-8 px-1.5 rounded-xl bg-white/80 dark:bg-[#0c0d10]/70 border border-red-200/70 dark:border-red-900/40 flex items-center justify-between gap-[2px] overflow-hidden"
+                      aria-label={t(lang, 'voiceLoudnessLabel')}
+                      className="relative flex-1 min-w-[72px] h-10 px-2 py-1.5 rounded-xl bg-white/90 dark:bg-[#080a0f]/85 border border-rose-200/75 dark:border-rose-900/45 flex items-end justify-between gap-[2.5px] overflow-hidden"
                     >
-                      {voiceWaveform.map((level, idx) => (
-                        <span
-                          key={idx}
-                          className="flex-1 max-w-[4px] min-w-[2px] rounded-full bg-gradient-to-t from-rose-500 via-red-500 to-amber-400 transition-[height] duration-75 ease-out"
-                          style={{ height: `${Math.max(16, Math.round(level * 100))}%` }}
-                        />
-                      ))}
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-2 top-1/2 border-t border-dashed border-slate-300/60 dark:border-white/10"
+                      />
+                      {voiceWaveform.map((level, idx) => {
+                        const pct = Math.max(10, Math.min(100, Math.round(level * 100)));
+                        const barTone =
+                          level > 0.68
+                            ? 'from-rose-600 via-red-500 to-amber-400'
+                            : level > 0.34
+                            ? 'from-amber-500 via-orange-400 to-rose-400'
+                            : 'from-emerald-500 to-teal-400';
+                        return (
+                          <span
+                            key={idx}
+                            className={`relative z-10 flex-1 max-w-[4px] min-w-[2px] rounded-full bg-gradient-to-t ${barTone} transition-[height] duration-75 ease-out`}
+                            style={{ height: `${pct}%` }}
+                          />
+                        );
+                      })}
                     </div>
                     <button
                       type="button"
                       onClick={() => stopVoiceRecording('cancel')}
                       aria-label={t(lang, 'cancelVoice')}
                       title={t(lang, 'cancelVoice')}
-                      className="min-h-[36px] min-w-[36px] px-2 rounded-xl bg-white dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] text-slate-600 dark:text-[#f4f2f0] hover:text-red-600 flex items-center justify-center shrink-0"
+                      className="min-h-[40px] min-w-[40px] px-2 rounded-xl bg-white dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-slate-600 dark:text-slate-100 hover:text-rose-600 flex items-center justify-center shrink-0 touch-manipulation"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -5124,14 +5914,14 @@ export default function App() {
                       onClick={() => stopVoiceRecording('send')}
                       disabled={voiceBusy}
                       aria-label={t(lang, 'sendVoice')}
-                      className="min-h-[36px] px-3 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-sm shadow-red-600/25"
+                      className="min-h-[40px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-sm shadow-rose-600/25 touch-manipulation"
                     >
                       <Square className="w-3 h-3 fill-current" />
                       <span className="hidden xs:inline sm:inline">{t(lang, 'sendVoice')}</span>
                     </button>
                   </div>
                 ) : (
-                  <div className="flex items-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] focus-within:border-[var(--looply-accent)] transition-colors">
+                  <div className="flex items-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] focus-within:border-[var(--looply-accent)] transition-colors">
                     <div className="relative flex-1 min-w-0 flex items-center">
                       <textarea
                         rows={1}
@@ -5166,7 +5956,7 @@ export default function App() {
                           }
                         }}
                         placeholder={t(lang, 'typeMessage')}
-                        className="w-full min-h-[40px] max-h-28 py-2.5 px-2.5 bg-transparent text-sm text-slate-900 dark:text-[#f4f2f0] placeholder:text-slate-400 dark:placeholder:text-[#777780] focus:outline-none resize-none leading-snug"
+                        className="w-full min-h-[40px] max-h-28 py-2.5 px-2.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none leading-snug"
                       />
                     </div>
 
@@ -5178,9 +5968,9 @@ export default function App() {
                       onClick={() => void startVoiceRecording()}
                       title={t(lang, 'voiceBtn')}
                       aria-label={t(lang, 'voiceBtn')}
-                      className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-40 flex items-center justify-center gap-1 text-xs font-semibold transition-colors shrink-0"
+                      className="min-h-[42px] min-w-[42px] sm:min-h-[40px] sm:min-w-[40px] px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-40 flex items-center justify-center gap-1 text-xs font-semibold transition-colors shrink-0 touch-manipulation"
                     >
-                      <Mic className="w-4 h-4 shrink-0" />
+                      <AudioLines className="w-4 h-4 shrink-0" />
                       <span className="hidden sm:inline">{t(lang, 'voiceBtn')}</span>
                     </motion.button>
 
@@ -5226,10 +6016,10 @@ export default function App() {
           >
             <div className="max-w-4xl w-full mx-auto my-auto space-y-6 sm:space-y-8">
               <div className="space-y-2">
-                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-[#f4f2f0] text-balance">
+                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 text-balance">
                   {t(lang, 'hubTitle')}
                 </h1>
-                <p className="text-sm text-slate-600 dark:text-[#a6a4ad] max-w-2xl">
+                <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
                   {t(lang, 'hubSubtitle')}
                 </p>
               </div>
@@ -5241,16 +6031,16 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   whileHover={{ y: -3 }}
                   transition={{ duration: 0.18, delay: 0.02, ease: [0.16, 1, 0.3, 1] }}
-                  className="bg-white/90 dark:bg-[#15161b]/85 backdrop-blur-xl border border-slate-200/80 dark:border-[#2b2c33] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
+                  className="glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
                 >
                   <div className="space-y-3">
-                    <div className="w-11 h-11 rounded-2xl bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center">
                       <Mail className="w-5 h-5" />
                     </div>
-                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0]">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                       {t(lang, 'cardGmailTitle')}
                     </h2>
-                    <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       {t(lang, 'cardGmailDesc')}
                     </p>
                   </div>
@@ -5273,16 +6063,16 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   whileHover={{ y: -3 }}
                   transition={{ duration: 0.18, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-                  className="bg-white/90 dark:bg-[#15161b]/85 backdrop-blur-xl border border-slate-200/80 dark:border-[#2b2c33] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
+                  className="glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
                 >
                   <div className="space-y-3">
-                    <div className="w-11 h-11 rounded-2xl bg-emerald-600/10 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-600/10 dark:bg-emerald-500/15 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
                       <KeyRound className="w-5 h-5" />
                     </div>
-                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0]">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                       {t(lang, 'cardCodeTitle')}
                     </h2>
-                    <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       {t(lang, 'cardCodeDesc')}
                     </p>
                   </div>
@@ -5293,7 +6083,7 @@ export default function App() {
                       setConnectModalTab('invite');
                       setConnectModalOpen(true);
                     }}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-900 dark:bg-[#22232b] hover:bg-slate-800 dark:hover:bg-[#2b2d37] border border-transparent dark:border-[#343640] text-white dark:text-[#f4f2f0] text-xs font-semibold transition-colors text-center leading-snug"
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-900 dark:bg-[#181e2c] hover:bg-slate-800 dark:hover:bg-[#1f2738] border border-transparent dark:border-white/[0.08] text-white dark:text-slate-100 text-xs font-semibold transition-colors text-center leading-snug"
                   >
                     {t(lang, 'cardCodeAction')}
                   </motion.button>
@@ -5305,16 +6095,16 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   whileHover={{ y: -3 }}
                   transition={{ duration: 0.18, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-                  className="bg-white/90 dark:bg-[#15161b]/85 backdrop-blur-xl border border-slate-200/80 dark:border-[#2b2c33] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
+                  className="glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-5 shadow-sm"
                 >
                   <div className="space-y-3">
-                    <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-[#1f2027] text-slate-700 dark:text-[#d2f885] flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-2xl bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/20 text-indigo-600 dark:text-indigo-300 flex items-center justify-center">
                       <Wifi className="w-5 h-5" />
                     </div>
-                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0]">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                       {t(lang, 'cardBtTitle')}
                     </h2>
-                    <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       {t(lang, 'cardBtDesc')}
                     </p>
                   </div>
@@ -5322,19 +6112,19 @@ export default function App() {
                     type="button"
                     whileTap={{ scale: 0.97 }}
                     onClick={() => {
-                      setBtInitialMode('bluetooth');
+                      setBtInitialMode('wifi');
                       setWorkspaceView('bluetooth');
                     }}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl border border-slate-200/80 dark:border-[#2b2c33] bg-white/70 dark:bg-[#1a1b22]/80 hover:bg-slate-50 dark:hover:bg-[#22232b] text-slate-800 dark:text-[#f4f2f0] text-xs font-semibold transition-colors text-center leading-snug"
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-[#141924] hover:bg-slate-50 dark:hover:bg-[#181e2c] text-slate-800 dark:text-slate-100 text-xs font-semibold transition-colors text-center leading-snug"
                   >
                     {t(lang, 'cardBtAction')}
                   </motion.button>
                 </motion.div>
               </div>
 
-              {/* Join by Invite Code & Gemini AI Quick Bars */}
-              <div className="pt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-200/80 dark:border-[#2b2c33]">
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-[#a6a4ad]">
+              {/* Join by Invite Code & Share Quick Bar */}
+              <div className="pt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-200/80 dark:border-white/[0.08]">
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <KeyRound className="w-4 h-4 text-[var(--looply-accent-text)]" />
                   <span>Got an invite code from a friend?</span>
                   <button
@@ -5352,7 +6142,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void sharePublicApp()}
-                    className="min-h-[38px] px-3.5 rounded-2xl border border-slate-200/80 dark:border-[#2b2c33] bg-white/85 dark:bg-[#15161b]/85 backdrop-blur-md hover:bg-slate-50 dark:hover:bg-[#1f2027] text-slate-700 dark:text-[#f4f2f0] text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
+                    className="min-h-[38px] px-3.5 rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/90 dark:bg-[#141924] hover:bg-slate-50 dark:hover:bg-[#181e2c] text-slate-700 dark:text-slate-100 text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-colors"
                   >
                     {copiedAppLink ? (
                       <>
@@ -5365,17 +6155,6 @@ export default function App() {
                         {t(lang, 'shareAppLink')}
                       </>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveChatId(null);
-                      setWorkspaceView('gemini');
-                    }}
-                    className="min-h-[38px] px-3.5 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-bold flex items-center gap-2 whitespace-nowrap transition-colors shadow-sm"
-                  >
-                    <GeminiLogo variant="icon" size={16} />
-                    Open Gemini AI
                   </button>
                 </div>
               </div>
@@ -5418,16 +6197,16 @@ export default function App() {
         });
 
         return (
-          <aside className="hidden xl:flex w-[292px] shrink-0 flex-col border-l border-slate-200/80 dark:border-[#24252c] bg-white/85 dark:bg-[#15161b]/88 backdrop-blur-xl h-full overflow-y-auto">
-            <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-[#24252c] flex items-center justify-between gap-2 shrink-0">
-              <span className="font-display text-sm font-bold text-slate-900 dark:text-[#f4f2f0]">
+          <aside className="hidden xl:flex w-[292px] shrink-0 flex-col border-l border-slate-200/80 dark:border-white/[0.08] bg-white/90 dark:bg-[#0f131c]/90 backdrop-blur-2xl h-full overflow-y-auto">
+            <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+              <span className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
                 {t(lang, 'detailsPanelTitle')}
               </span>
               <button
                 type="button"
                 onClick={() => setDesktopDetailsOpen(false)}
                 aria-label="Close Details"
-                className="min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1e1f26] hover:text-slate-700 dark:hover:text-[#f4f2f0]"
+                className="min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-700 dark:hover:text-slate-100"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -5455,9 +6234,9 @@ export default function App() {
                       photoUrl={activePeer.photoUrl}
                       size="xl"
                       isOnline={canSeePres ? peerOnline : undefined}
-                      ringColorClass="ring-white dark:ring-[#15161b]"
+                      ringColorClass="ring-white dark:ring-[#0f131c]"
                     />
-                    <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#23242b] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#f4f2f0] shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#141924] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-100 shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
                       <Maximize2 className="w-3 h-3" />
                     </span>
                   </button>
@@ -5467,18 +6246,18 @@ export default function App() {
                     photoUrl={activePeer?.photoUrl}
                     size="xl"
                     isOnline={canSeePres ? peerOnline : undefined}
-                    ringColorClass="ring-white dark:ring-[#15161b]"
+                    ringColorClass="ring-white dark:ring-[#0f131c]"
                   />
                 )}
                 <div className="space-y-0.5 min-w-0 w-full">
-                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                     {getChatDisplayName(activeChat)}
                   </h3>
-                  <p className={`text-xs font-medium ${peerOnline ? 'text-emerald-600 dark:text-[#d2f885]' : 'text-slate-500 dark:text-[#a6a4ad]'}`}>
+                  <p className={`text-xs font-medium ${peerOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`}>
                     {peerPresText}
                   </p>
                   {peerMasked && (
-                    <p className="text-[11px] font-mono-tabular text-slate-400 dark:text-[#777780] truncate">
+                    <p className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 truncate">
                       {peerMasked}
                     </p>
                   )}
@@ -5501,7 +6280,7 @@ export default function App() {
                         onClick={() => handleStartCall(activeChat, 'video')}
                         title={t(lang, 'videoCall')}
                         aria-label={t(lang, 'videoCall')}
-                        className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-200 dark:hover:bg-[#22232b] flex items-center justify-center transition-colors"
+                        className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-[#181e2c] flex items-center justify-center transition-colors"
                       >
                         <Video className="w-4 h-4" />
                       </button>
@@ -5512,7 +6291,7 @@ export default function App() {
                     onClick={() => setPeerProfileModalOpen(true)}
                     title={t(lang, 'viewProfile')}
                     aria-label={t(lang, 'viewProfile')}
-                    className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#191a1f] border border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-200 dark:hover:bg-[#22232b] flex items-center justify-center transition-colors"
+                    className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-[#181e2c] flex items-center justify-center transition-colors"
                   >
                     <Info className="w-4 h-4" />
                   </button>
@@ -5520,11 +6299,11 @@ export default function App() {
               </div>
 
               {/* Bio Card */}
-              <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#191a1f]/80 border border-slate-200/80 dark:border-[#2b2c33] space-y-1">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-[#777780]">
+              <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-1">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                   {t(lang, 'bioLabel')}
                 </div>
-                <p className="text-xs text-slate-700 dark:text-[#f4f2f0] leading-relaxed">
+                <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
                   {activePeer?.bio?.trim() || t(lang, 'noBioYet')}
                 </p>
               </div>
@@ -5532,17 +6311,17 @@ export default function App() {
               {/* Shared Moments Gallery */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800 dark:text-[#f4f2f0]">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
                     {t(lang, 'sharedMomentsTitle')}
                   </span>
                   {sharedImages.length > 0 && (
-                    <span className="text-[11px] font-mono-tabular text-[#3f6212] dark:text-[#d2f885]">
+                    <span className="text-[11px] font-mono-tabular text-[var(--looply-accent-text)]">
                       {sharedImages.length}
                     </span>
                   )}
                 </div>
                 {sharedImages.length === 0 ? (
-                  <p className="p-3 rounded-2xl bg-slate-50/70 dark:bg-[#191a1f]/50 border border-dashed border-slate-200 dark:border-[#2b2c33] text-[11px] text-slate-500 dark:text-[#777780] leading-relaxed">
+                  <p className="p-3 rounded-2xl bg-slate-50/75 dark:bg-[#141924]/70 border border-dashed border-slate-200/80 dark:border-white/[0.10] text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                     {t(lang, 'sharedMomentsEmpty')}
                   </p>
                 ) : (
@@ -5557,7 +6336,7 @@ export default function App() {
                             name: imgMsg.attachmentName || 'Shared moment',
                           })
                         }
-                        className="aspect-square rounded-xl overflow-hidden border border-slate-200/80 dark:border-[#2b2c33] hover:ring-2 hover:ring-[#3f6212] dark:hover:ring-[#d2f885] transition-all"
+                        className="aspect-square rounded-xl overflow-hidden border border-slate-200/80 dark:border-white/[0.08] hover:ring-2 hover:ring-[var(--looply-accent)] transition-all"
                       >
                         <img
                           src={imgMsg.attachmentData}
@@ -5572,14 +6351,14 @@ export default function App() {
               </div>
 
               {/* Conversation Settings & Safety Controls */}
-              <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-[#24252c]">
+              <div className="space-y-1.5 pt-1 border-t border-slate-200/80 dark:border-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => handleTogglePinChat(activeChat.id)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/80 dark:bg-[#191a1f]/80 hover:bg-slate-100 dark:hover:bg-[#22232b] border border-slate-200/60 dark:border-[#2b2c33] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] transition-colors"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/90 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-100 transition-colors"
                 >
                   <span className="flex items-center gap-2">
-                    <Pin className={`w-3.5 h-3.5 ${isPinned ? 'text-[#3f6212] dark:text-[#d2f885] rotate-45' : ''}`} />
+                    <Pin className={`w-3.5 h-3.5 ${isPinned ? 'text-[var(--looply-accent-text)] rotate-45' : ''}`} />
                     <span>{isPinned ? t(lang, 'unpinChat') : t(lang, 'pinChat')}</span>
                   </span>
                 </button>
@@ -5593,7 +6372,7 @@ export default function App() {
                         : [...prev, activeChat.id]
                     )
                   }
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/80 dark:bg-[#191a1f]/80 hover:bg-slate-100 dark:hover:bg-[#22232b] border border-slate-200/60 dark:border-[#2b2c33] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] transition-colors"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/90 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-100 transition-colors"
                 >
                   <span className="flex items-center gap-2">
                     {isMuted ? <BellOff className="w-3.5 h-3.5 text-amber-500" /> : <Bell className="w-3.5 h-3.5" />}
@@ -5610,7 +6389,7 @@ export default function App() {
                         : [...prev, activeChat.id]
                     )
                   }
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/80 dark:bg-[#191a1f]/80 hover:bg-slate-100 dark:hover:bg-[#22232b] border border-slate-200/60 dark:border-[#2b2c33] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] transition-colors"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50/90 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08] flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-100 transition-colors"
                 >
                   <span className="flex items-center gap-2">
                     {isSoundMuted ? <VolumeX className="w-3.5 h-3.5 text-amber-500" /> : <Volume2 className="w-3.5 h-3.5" />}
@@ -5622,7 +6401,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void handleToggleBlockUid(peerUid)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50/80 dark:bg-[#191a1f]/80 hover:bg-red-50 dark:hover:bg-red-950/30 border border-slate-200/60 dark:border-[#2b2c33] flex items-center justify-between text-xs font-semibold text-red-600 dark:text-red-400 transition-colors"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50/90 dark:bg-[#141924] hover:bg-rose-50 dark:hover:bg-rose-950/30 border border-slate-200/70 dark:border-white/[0.08] flex items-center justify-between text-xs font-semibold text-rose-600 dark:text-rose-400 transition-colors"
                   >
                     <span className="flex items-center gap-2">
                       <Ban className="w-3.5 h-3.5" />
@@ -5634,7 +6413,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleDeleteChat(activeChat)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-red-50/70 dark:bg-red-950/25 hover:bg-red-100 dark:hover:bg-red-950/45 border border-red-200/60 dark:border-red-900/40 flex items-center justify-between text-xs font-semibold text-red-600 dark:text-red-400 transition-colors"
+                  className="w-full px-3 py-2.5 rounded-xl bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100 dark:hover:bg-rose-950/45 border border-rose-200/60 dark:border-rose-900/40 flex items-center justify-between text-xs font-semibold text-rose-600 dark:text-rose-400 transition-colors"
                 >
                   <span className="flex items-center gap-2">
                     <Trash2 className="w-3.5 h-3.5" />
@@ -5707,22 +6486,22 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.97, y: 14 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200/80 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl mobile-sheet-safe"
+              className="w-full max-w-sm glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl mobile-sheet-safe"
             >
               <div className="sm:hidden flex justify-center pt-2.5 pb-0.5">
-                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#2b2c33]" />
+                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
               </div>
-              <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-[#2b2c33] flex items-center justify-between gap-2">
+              <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={() => setPreviewedUser(null)}
                     aria-label={t(lang, 'backBtn')}
-                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#1f2027] hover:bg-slate-200 dark:hover:bg-[#262830] text-slate-700 dark:text-[#f4f2f0]"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#181e2c] hover:bg-slate-200/80 dark:hover:bg-[#1f2738] text-slate-700 dark:text-slate-100"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
-                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                     {t(lang, 'userProfilePreviewTitle')}
                   </h3>
                 </div>
@@ -5730,7 +6509,7 @@ export default function App() {
                   type="button"
                   onClick={() => setPreviewedUser(null)}
                   aria-label="Close"
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1f2027]"
+                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -5768,9 +6547,9 @@ export default function App() {
                             photoUrl={previewedUser.photoUrl}
                             size="xl"
                             isOnline={canSeePres ? isOnline : undefined}
-                            ringColorClass="ring-white dark:ring-[#15161b]"
+                            ringColorClass="ring-white dark:ring-[#0f131c]"
                           />
-                          <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#23242b] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#f4f2f0] shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
+                          <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#141924] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-100 shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
                             <Maximize2 className="w-3 h-3" />
                           </span>
                         </button>
@@ -5780,17 +6559,17 @@ export default function App() {
                           photoUrl={previewedUser.photoUrl}
                           size="xl"
                           isOnline={canSeePres ? isOnline : undefined}
-                          ringColorClass="ring-white dark:ring-[#15161b]"
+                          ringColorClass="ring-white dark:ring-[#0f131c]"
                         />
                       )}
                       <div className="space-y-1">
-                        <h4 className="font-display text-lg font-bold text-slate-900 dark:text-[#f4f2f0]">
+                        <h4 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
                           {previewedUser.displayName}
                         </h4>
-                        <div className="text-xs font-medium text-slate-500 dark:text-[#a6a4ad]">
+                        <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                           {canSeePres ? (
                             isOnline ? (
-                              <span className="text-emerald-600 dark:text-[#d2f885]">
+                              <span className="text-emerald-600 dark:text-emerald-400">
                                 ● {t(lang, 'online')}
                               </span>
                             ) : (
@@ -5807,11 +6586,11 @@ export default function App() {
                           ) : null}
                         </div>
                       </div>
-                      <div className="w-full p-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33] text-left">
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#777780]">
+                      <div className="w-full p-3 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-left">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-500">
                           {t(lang, 'bioLabel')}
                         </div>
-                        <p className="text-xs text-slate-700 dark:text-[#f4f2f0] mt-1 leading-relaxed">
+                        <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">
                           {previewedUser.bio?.trim() ? previewedUser.bio : t(lang, 'noBioYet')}
                         </p>
                       </div>
@@ -5819,7 +6598,7 @@ export default function App() {
                         type="button"
                         disabled={Boolean(startingSearchUid)}
                         onClick={() => void handleStartChatFromSearch(previewedUser)}
-                        className="w-full min-h-[44px] px-4 rounded-2xl bg-[#3f6212] dark:bg-[#d2f885] hover:bg-[#365314] dark:hover:bg-[#dffb9f] disabled:opacity-50 text-white dark:text-[#1d2814] text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
+                        className="w-full min-h-[44px] px-4 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
                       >
                         {isBusy ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -5853,8 +6632,11 @@ export default function App() {
               lang={lang}
               themeMode={themeMode}
               accentTheme={accentTheme}
+              chatWallpaper={chatWallpaper}
               soundOn={soundOn}
               notifPermission={notifPermission}
+              pushRegistered={pushRegistered}
+              isAppInstalled={isAppInstalled}
               enterToSend={enterToSend}
               publicProfile={publicProfile}
               privateInfo={privateInfo}
@@ -5900,9 +6682,12 @@ export default function App() {
               }}
               onChangeTheme={(mode) => handleSelectThemeMode(mode)}
               onChangeAccentTheme={handleChangeAccentTheme}
+              onChangeChatWallpaper={handleChangeChatWallpaper}
               onChangeLanguage={(nextLang) => setLang(nextLang)}
               onToggleSound={toggleSound}
               onRequestBgNotifications={() => void handleRequestBgNotifications()}
+              onRepairPushSync={() => handleRepairPushSync()}
+              onTestClosedAppPush={() => handleTestAlert()}
               onToggleEnterToSend={toggleEnterToSend}
               onUnblockUser={(uid) => handleToggleBlockUid(uid, false)}
               onOpenLegalModal={(tab) => setLegalModalState({ open: true, tab })}
@@ -5914,6 +6699,10 @@ export default function App() {
               onExportData={handleExportMyData}
               onLockAppNow={() => setAppLocked(true)}
               onAppLockChanged={() => setAppLockVersion((v) => v + 1)}
+              isTabIsolated={tabIsolatedAuth}
+              firebaseUser={firebaseUser}
+              pendingAppUpdate={pendingAppUpdate}
+              onSwitchAccount={() => void handleSwitchAccount()}
               onSignOut={handleSignOut}
               onDeleteAccount={handleDeleteAccount}
             />
@@ -6001,18 +6790,27 @@ export default function App() {
                       : [...prev, activeChat.id]
                   );
                 }}
-                onSendGmailAlert={async (toEmail) => {
-                  await sendGmailAlertEmail({
+                onSendGmailAlert={async (toEmail) =>
+                  sendGmailAlertEmail({
                     to: toEmail,
                     senderName: publicProfile.displayName,
                     senderEmail: privateInfo.email,
                     messagePreview: activeChat.lastMessageText || 'Sent you a message on LoopLy',
                     appUrl: `${getPublicAppOrigin()}/?chat=${encodeURIComponent(activeChat.id)}`,
                     isBangla: lang === 'bn',
-                  });
-                }}
+                  })
+                }
                 getGmailComposeUrl={(toEmail) =>
                   buildGmailWebComposeUrl({
+                    to: toEmail,
+                    senderName: publicProfile.displayName,
+                    messagePreview: activeChat.lastMessageText || 'Sent you a message on LoopLy',
+                    appUrl: `${getPublicAppOrigin()}/?chat=${encodeURIComponent(activeChat.id)}`,
+                    isBangla: lang === 'bn',
+                  })
+                }
+                getMobileMailtoUrl={(toEmail) =>
+                  buildMobileMailtoUrl({
                     to: toEmail,
                     senderName: publicProfile.displayName,
                     messagePreview: activeChat.lastMessageText || 'Sent you a message on LoopLy',
@@ -6210,17 +7008,17 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.97, y: 14 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200/80 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl p-5 pt-3 sm:pt-5 shadow-2xl space-y-4 mobile-sheet-safe"
+              className="w-full max-w-sm glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-t-3xl sm:rounded-3xl p-5 pt-3 sm:pt-5 shadow-2xl space-y-4 mobile-sheet-safe"
             >
               <div className="sm:hidden flex justify-center pb-0.5">
-                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#2b2c33]" />
+                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
               </div>
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-[#3f6212]/12 dark:bg-[#d2f885]/15 text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                     <Info className="w-4 h-4" />
                   </div>
-                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                     {t(lang, 'msgInfoTitle')}
                   </h3>
                 </div>
@@ -6228,56 +7026,56 @@ export default function App() {
                   type="button"
                   onClick={() => setMessageInfoTarget(null)}
                   aria-label="Close"
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1f2027]"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-3 rounded-2xl bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] font-medium text-xs leading-relaxed break-words max-h-28 overflow-y-auto">
+              <div className="p-3 rounded-2xl bg-[var(--looply-bubble-bg)] text-[var(--looply-bubble-fg)] font-medium text-xs leading-relaxed break-words max-h-28 overflow-y-auto shadow-sm">
                 {liveMessageInfo.text || liveMessageInfo.attachmentName || 'Attachment'}
               </div>
 
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33]">
+                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08]">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-8 h-8 rounded-xl bg-slate-800 dark:bg-[#262830] flex items-center justify-center shrink-0">
-                      <Send className="w-3.5 h-3.5 -rotate-12 text-white dark:text-[#f4f2f0]" strokeWidth={2.2} />
+                    <span className="w-8 h-8 rounded-xl bg-slate-800 dark:bg-[#181e2c] flex items-center justify-center shrink-0">
+                      <Send className="w-3.5 h-3.5 -rotate-12 text-white dark:text-slate-100" strokeWidth={2.2} />
                     </span>
-                    <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                       {t(lang, 'msgSentLabel')}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-[#a6a4ad] text-right">
+                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 text-right">
                     {formatFullDateTime(liveMessageInfo.createdAt, lang) || formatTime(liveMessageInfo.createdAt, true)}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33]">
+                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08]">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span className="w-8 h-8 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0">
                       <Send className="w-3.5 h-3.5 -rotate-12 text-amber-500" strokeWidth={2.2} />
                     </span>
-                    <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                       {t(lang, 'msgDeliveredLabel')}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-[#a6a4ad] text-right">
+                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 text-right">
                     {formatFullDateTime(liveMessageInfo.deliveredAt || liveMessageInfo.readAt, lang) ||
                       t(lang, 'msgStatusPending')}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33]">
+                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08]">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span className="w-8 h-8 rounded-xl bg-emerald-500/15 flex items-center justify-center shrink-0">
-                      <Send className="w-3.5 h-3.5 -rotate-12 text-emerald-500 dark:text-[#d2f885]" strokeWidth={2.2} />
+                      <Send className="w-3.5 h-3.5 -rotate-12 text-emerald-500 dark:text-emerald-400" strokeWidth={2.2} />
                     </span>
-                    <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                       {t(lang, 'msgSeenLabel')}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-[#a6a4ad] text-right">
+                  <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 text-right">
                     {formatFullDateTime(liveMessageInfo.readAt, lang) ||
                       (liveMessageInfo.deliveredAt ? t(lang, 'msgNotSeenYet') : '—')}
                   </span>
@@ -6306,21 +7104,21 @@ export default function App() {
               exit={{ opacity: 0, scale: 0.97, y: 14 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200/80 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl p-5 pt-3 sm:pt-5 shadow-2xl space-y-4 mobile-sheet-safe"
+              className="w-full max-w-sm glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-t-3xl sm:rounded-3xl p-5 pt-3 sm:pt-5 shadow-2xl space-y-4 mobile-sheet-safe"
             >
               <div className="sm:hidden flex justify-center pb-0.5">
-                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#2b2c33]" />
+                <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
               </div>
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#3f6212]/12 dark:bg-[#d2f885]/15 text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
+                  <div className="w-10 h-10 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                     <Mail className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
-                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                       {offlineEmailPrompt.peerName} {t(lang, 'offlinePromptTitle')}
                     </h3>
-                    <p className="text-[11px] text-red-500 dark:text-red-400 font-medium truncate">
+                    <p className="text-[11px] text-rose-500 dark:text-rose-400 font-medium truncate">
                       {offlineEmailPrompt.presenceText}
                     </p>
                   </div>
@@ -6330,25 +7128,25 @@ export default function App() {
                   disabled={offlineEmailPrompt.sending}
                   onClick={() => setOfflineEmailPrompt(null)}
                   aria-label="Close"
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#1f2027]"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 {t(lang, 'offlinePromptDesc')}
               </p>
 
               <div className="space-y-1.5">
                 {!offlineEmailPrompt.editingEmail &&
                 /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(offlineEmailPrompt.toEmail.trim()) ? (
-                  <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50/80 dark:bg-[#1f2617]/80 border border-emerald-200 dark:border-[#394b21] flex items-center justify-between gap-2">
+                  <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50/85 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-emerald-700 dark:text-[#d2f885]">
+                      <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                         {t(lang, 'sendingToGmailLabel')}
                       </div>
-                      <div className="text-xs font-mono-tabular font-bold text-slate-900 dark:text-[#f4f2f0] truncate mt-0.5">
+                      <div className="text-xs font-mono-tabular font-bold text-slate-900 dark:text-slate-100 truncate mt-0.5">
                         {maskEmail(offlineEmailPrompt.toEmail.trim().toLowerCase())}
                       </div>
                     </div>
@@ -6360,7 +7158,7 @@ export default function App() {
                           prev ? { ...prev, toEmail: '', editingEmail: true } : prev
                         )
                       }
-                      className="text-[11px] font-semibold text-[#3f6212] dark:text-[#d2f885] hover:underline shrink-0"
+                      className="text-[11px] font-semibold text-[var(--looply-accent-text)] hover:underline shrink-0"
                     >
                       {t(lang, 'editEmailBtn')}
                     </button>
@@ -6368,7 +7166,7 @@ export default function App() {
                 ) : (
                   <>
                     <div className="flex items-center justify-between gap-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#a6a4ad]">
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                         {t(lang, 'sendingToGmailLabel')}
                       </label>
                       {(
@@ -6397,7 +7195,7 @@ export default function App() {
                               };
                             })
                           }
-                          className="text-[11px] font-semibold text-[#3f6212] dark:text-[#d2f885] hover:underline"
+                          className="text-[11px] font-semibold text-[var(--looply-accent-text)] hover:underline"
                         >
                           {/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(offlineEmailPrompt.toEmail.trim())
                             ? t(lang, 'done')
@@ -6414,49 +7212,72 @@ export default function App() {
                         )
                       }
                       placeholder={t(lang, 'recipientGmailPlaceholder')}
-                      className="w-full min-h-[42px] px-3 rounded-2xl bg-slate-50/80 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33] text-xs text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
+                      className="w-full min-h-[42px] px-3 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                     />
                   </>
                 )}
               </div>
 
               {officialMailerReady === true && !offlineEmailPrompt.error && (
-                <p className="text-[11px] font-medium text-emerald-600 dark:text-[#d2f885]">
+                <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                   ✓ {t(lang, 'officialMailerReadyNote')}
                 </p>
               )}
 
               {offlineEmailPrompt.error && (
-                <p className="text-[11px] text-red-600 dark:text-red-400 font-medium leading-snug">
+                <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium leading-snug">
                   {offlineEmailPrompt.error}
                 </p>
               )}
 
-              {(offlineEmailPrompt.error || officialMailerReady === false) &&
+              {(offlineEmailPrompt.error || officialMailerReady !== true) &&
                 /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(offlineEmailPrompt.toEmail.trim()) && (
-                  <a
-                    href={buildGmailWebComposeUrl({
-                      to: offlineEmailPrompt.toEmail.trim().toLowerCase(),
-                      senderName: publicProfile.displayName,
-                      messagePreview: offlineEmailPrompt.messagePreview,
-                      appUrl: `${getPublicAppOrigin()}/?chat=${encodeURIComponent(offlineEmailPrompt.chatId)}`,
-                      isBangla: lang === 'bn',
-                    })}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => {
-                      const cleanTo = offlineEmailPrompt.toEmail.trim().toLowerCase();
-                      setPeerEmailsByChat((prev) => ({
-                        ...prev,
-                        [offlineEmailPrompt.chatId]: cleanTo,
-                      }));
-                      setOfflineEmailPrompt(null);
-                    }}
-                    className="w-full min-h-[42px] px-3 rounded-2xl border border-[#3f6212]/30 dark:border-[#d2f885]/30 bg-[#3f6212]/10 dark:bg-[#d2f885]/12 hover:bg-[#3f6212]/15 dark:hover:bg-[#d2f885]/20 text-[#3f6212] dark:text-[#d2f885] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>{t(lang, 'openGmailAppBtn')}</span>
-                  </a>
+                  <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 gap-2">
+                    <a
+                      href={buildMobileMailtoUrl({
+                        to: offlineEmailPrompt.toEmail.trim().toLowerCase(),
+                        senderName: publicProfile.displayName,
+                        messagePreview: offlineEmailPrompt.messagePreview,
+                        appUrl: `${getPublicAppOrigin()}/?chat=${encodeURIComponent(offlineEmailPrompt.chatId)}`,
+                        isBangla: lang === 'bn',
+                      })}
+                      onClick={() => {
+                        const cleanTo = offlineEmailPrompt.toEmail.trim().toLowerCase();
+                        setPeerEmailsByChat((prev) => ({
+                          ...prev,
+                          [offlineEmailPrompt.chatId]: cleanTo,
+                        }));
+                        setOfflineEmailPrompt(null);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors touch-manipulation"
+                    >
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t(lang, 'openMobileGmailAppBtn')}</span>
+                    </a>
+                    <a
+                      href={buildGmailWebComposeUrl({
+                        to: offlineEmailPrompt.toEmail.trim().toLowerCase(),
+                        senderName: publicProfile.displayName,
+                        messagePreview: offlineEmailPrompt.messagePreview,
+                        appUrl: `${getPublicAppOrigin()}/?chat=${encodeURIComponent(offlineEmailPrompt.chatId)}`,
+                        isBangla: lang === 'bn',
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => {
+                        const cleanTo = offlineEmailPrompt.toEmail.trim().toLowerCase();
+                        setPeerEmailsByChat((prev) => ({
+                          ...prev,
+                          [offlineEmailPrompt.chatId]: cleanTo,
+                        }));
+                        setOfflineEmailPrompt(null);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-2xl border border-[var(--looply-accent-border)] bg-[var(--looply-accent-soft)] hover:opacity-90 text-[var(--looply-accent-text)] text-xs font-semibold flex items-center justify-center gap-1.5 transition-opacity touch-manipulation"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t(lang, 'gmailWebFallbackBtn')}</span>
+                    </a>
+                  </div>
                 )}
 
               <div className="flex items-center gap-2 pt-1">
@@ -6464,7 +7285,7 @@ export default function App() {
                   type="button"
                   disabled={offlineEmailPrompt.sending}
                   onClick={() => setOfflineEmailPrompt(null)}
-                  className="min-h-[42px] px-3.5 rounded-2xl border border-slate-200/80 dark:border-[#2b2c33] text-xs font-medium text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-50 dark:hover:bg-[#1f2027]"
+                  className="min-h-[42px] px-3.5 rounded-2xl border border-slate-200/80 dark:border-white/[0.08] text-xs font-medium text-slate-700 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#181e2c]"
                 >
                   {t(lang, 'dontAskOfflineChat')}
                 </button>
@@ -6483,7 +7304,7 @@ export default function App() {
                         ...prev,
                         [offlineEmailPrompt.chatId]: cleanTo,
                       }));
-                      await sendGmailAlertEmail({
+                      const mailRes = await sendGmailAlertEmail({
                         to: cleanTo,
                         senderName: publicProfile.displayName,
                         senderEmail: privateInfo.email,
@@ -6492,8 +7313,14 @@ export default function App() {
                         isBangla: lang === 'bn',
                       });
                       setOfflineEmailPrompt(null);
-                      setGmailToast(`${t(lang, 'gmailAlertSent')} (${maskEmail(cleanTo)})`);
-                      window.setTimeout(() => setGmailToast(''), 4000);
+                      if (mailRes.mode === 'mailto' && mailRes.mailtoUrl) {
+                        setGmailToast(`${t(lang, 'gmailAlertOpenedMobile')} (${maskEmail(cleanTo)})`);
+                        window.setTimeout(() => setGmailToast(''), 4000);
+                        window.location.href = mailRes.mailtoUrl;
+                      } else {
+                        setGmailToast(`${t(lang, 'gmailAlertSent')} (${maskEmail(cleanTo)})`);
+                        window.setTimeout(() => setGmailToast(''), 4000);
+                      }
                     } catch (err) {
                       setOfflineEmailPrompt((prev) =>
                         prev
@@ -6506,7 +7333,7 @@ export default function App() {
                       );
                     }
                   }}
-                  className="flex-1 min-h-[42px] px-4 rounded-2xl bg-[#3f6212] dark:bg-[#d2f885] hover:bg-[#365314] dark:hover:bg-[#dffb9f] disabled:opacity-45 text-white dark:text-[#1d2814] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  className="flex-1 min-h-[42px] px-4 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 text-[var(--looply-accent-fg)] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                 >
                   {offlineEmailPrompt.sending ? (
                     <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
@@ -6533,10 +7360,26 @@ export default function App() {
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 12 }}
-            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-emerald-600 text-white text-xs font-semibold shadow-lg flex items-center gap-2 whitespace-nowrap"
+            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold shadow-lg flex items-center gap-2 whitespace-nowrap"
           >
             <Check className="w-4 h-4 shrink-0" />
             <span>{gmailToast}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Background Push Delivered Toast */}
+      <AnimatePresence>
+        {pushToast && !gmailToast && (
+          <motion.div
+            key="push-delivered-toast"
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-xl bg-slate-900/95 dark:bg-emerald-700 text-white text-xs font-semibold shadow-lg flex items-center gap-2 whitespace-nowrap border border-white/10"
+          >
+            <BellRing className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
+            <span>{pushToast}</span>
           </motion.div>
         )}
       </AnimatePresence>
@@ -6566,111 +7409,94 @@ export default function App() {
         privateInfo &&
         privateInfo.ageVerified18Plus !== true &&
         !appLocked && (
-          <div className="fixed inset-0 z-[70] bg-black/75 dark:bg-[#0c0d10]/90 backdrop-blur-2xl flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-[70] bg-black/75 dark:bg-[#080a0f]/92 backdrop-blur-2xl flex items-center justify-center p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.96, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-md bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200/80 dark:border-[#2b2c33] rounded-3xl p-6 sm:p-7 shadow-2xl space-y-5"
+              className="w-full max-w-md glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-3xl p-6 sm:p-7 shadow-2xl space-y-5"
             >
-              {under18Blocked ? (
-                <>
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-red-500/12 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
-                      <Ban className="w-6 h-6" />
-                    </div>
-                    <div className="min-w-0">
-                      <h2 className="font-display text-lg font-bold text-slate-900 dark:text-[#f4f2f0]">
-                        {t(lang, 'under18BlockedTitle')}
-                      </h2>
-                    </div>
-                  </div>
-                  <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
-                    {t(lang, 'under18BlockedDesc')}
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-6 h-6" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                    {t(lang, 'ageGateTitle')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {publicProfile.displayName}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => void handleSignOut()}
-                    className="w-full min-h-[46px] px-4 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold transition-colors"
-                  >
-                    {t(lang, 'signOut')}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-[#3f6212]/12 dark:bg-[#d2f885]/15 text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
-                      <ShieldCheck className="w-6 h-6" />
-                    </div>
-                    <div className="min-w-0">
-                      <h2 className="font-display text-lg font-bold text-slate-900 dark:text-[#f4f2f0]">
-                        {t(lang, 'ageGateTitle')}
-                      </h2>
-                      <p className="text-xs text-slate-500 dark:text-[#a6a4ad] mt-0.5">
-                        {publicProfile.displayName}
-                      </p>
-                    </div>
-                  </div>
+                </div>
+              </div>
 
-                  <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
-                    {t(lang, 'ageGateDesc')}
-                  </p>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                {t(lang, 'ageGateDesc')}
+              </p>
 
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="post-auth-dob-input"
-                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-[#f4f2f0]"
-                    >
-                      <Calendar className="w-3.5 h-3.5 text-[#3f6212] dark:text-[#d2f885]" />
-                      <span>{t(lang, 'dobLabel')}</span>
-                    </label>
-                    <input
-                      id="post-auth-dob-input"
-                      type="date"
-                      max={new Date().toISOString().split('T')[0]}
-                      value={ageModalDob}
-                      onChange={(e) => {
-                        setAgeModalDob(e.target.value);
-                        setAgeModalError('');
-                      }}
-                      className="w-full min-h-[46px] px-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#191a1f] border border-slate-200/80 dark:border-[#2b2c33] text-sm text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#3f6212] dark:focus:ring-[#d2f885]"
-                    />
-                    <p className="text-[11px] text-slate-500 dark:text-[#777780]">
-                      {t(lang, 'dobHint')}
-                    </p>
-                  </div>
+              <div
+                onClick={() => {
+                  setAgeModalConfirmed((v) => !v);
+                  setAgeModalError('');
+                }}
+                className={`p-3.5 rounded-2xl border transition-colors flex items-center gap-3 cursor-pointer ${
+                  ageModalConfirmed
+                    ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)]'
+                    : 'bg-slate-50/90 dark:bg-[#141924] border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)]'
+                }`}
+              >
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={ageModalConfirmed}
+                  aria-label={t(lang, 'age18CheckboxLabel')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAgeModalConfirmed((v) => !v);
+                    setAgeModalError('');
+                  }}
+                  className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                    ageModalConfirmed
+                      ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                      : 'bg-white dark:bg-[#080a0f] border-slate-300 dark:border-white/20 text-transparent'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                </button>
+                <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 leading-snug">
+                  {t(lang, 'age18CheckboxLabel')}
+                </span>
+              </div>
 
-                  {ageModalError && (
-                    <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/25 text-xs font-medium text-red-600 dark:text-red-400">
-                      {ageModalError}
-                    </div>
-                  )}
-
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => void handleSignOut()}
-                      disabled={savingAge}
-                      className="min-h-[44px] px-4 rounded-2xl border border-slate-200/80 dark:border-[#2b2c33] text-xs font-semibold text-slate-700 dark:text-[#a6a4ad] hover:bg-slate-50 dark:hover:bg-[#1f2027] transition-colors"
-                    >
-                      {t(lang, 'signOut')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleConfirmAgeModal()}
-                      disabled={savingAge || !ageModalDob}
-                      className="flex-1 min-h-[44px] px-4 rounded-2xl bg-[#3f6212] dark:bg-[#d2f885] hover:bg-[#365314] dark:hover:bg-[#dffb9f] disabled:opacity-45 text-white dark:text-[#1d2814] text-xs font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
-                    >
-                      {savingAge ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <ShieldCheck className="w-4 h-4" />
-                      )}
-                      <span>{t(lang, 'ageVerifyConfirmBtn')}</span>
-                    </button>
-                  </div>
-                </>
+              {ageModalError && (
+                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-xs font-medium text-rose-600 dark:text-rose-400">
+                  {ageModalError}
+                </div>
               )}
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  disabled={savingAge}
+                  className="min-h-[44px] px-4 rounded-2xl border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold text-slate-700 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-[#181e2c] transition-colors"
+                >
+                  {t(lang, 'signOut')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmAgeModal()}
+                  disabled={savingAge || !ageModalConfirmed}
+                  className="flex-1 min-h-[44px] px-4 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 text-[var(--looply-accent-fg)] text-xs font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
+                >
+                  {savingAge ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  <span>{t(lang, 'ageVerifyConfirmBtn')}</span>
+                </button>
+              </div>
             </motion.div>
           </div>
         )}
@@ -6692,6 +7518,80 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       {appBody}
+      <AnimatePresence>
+        {pendingAppUpdate?.updateAvailable && !versionSyncOpen && (
+          <motion.div
+            key="app-update-reminder"
+            initial={{ opacity: 0, y: 20, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 16, scale: 0.97 }}
+            transition={{ duration: 0.18 }}
+            className="fixed bottom-4 left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 sm:w-[370px] z-[85]"
+          >
+            <div className="rounded-2xl glass-panel border border-[var(--looply-accent-border)] bg-white/95 dark:bg-[#111622]/95 shadow-2xl p-3.5 sm:p-4 flex flex-col gap-3">
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
+                  <RefreshCw className="w-4.5 h-4.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h4 className="font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {t(lang, 'updateReminderTitle')}
+                    </h4>
+                    {pendingAppUpdate.latestVersion && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] text-[10px] font-mono font-bold">
+                        v{pendingAppUpdate.latestVersion.slice(0, 6)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    {pendingAppUpdate.releaseNote || t(lang, 'updateReminderBody')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissUpdateReminderForVersion(pendingAppUpdate.latestVersion);
+                    setPendingAppUpdate(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] shrink-0"
+                  aria-label={t(lang, 'updateLaterBtn')}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissUpdateReminderForVersion(pendingAppUpdate.latestVersion);
+                    setPendingAppUpdate(null);
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#141924] hover:bg-slate-50 dark:hover:bg-[#181e2c] text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {t(lang, 'updateLaterBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void startInAppVersionSync(true)}
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'updateNowBtn')}</span>
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <VersionSyncOverlay
+        open={versionSyncOpen}
+        lang={lang}
+        progress={versionSyncProgress}
+        onRetry={() => void startInAppVersionSync(false)}
+        onForceRefresh={() => void startInAppVersionSync(true)}
+        onClose={() => setVersionSyncOpen(false)}
+      />
       <LegalPolicyModal
         isOpen={legalModalState.open}
         initialTab={legalModalState.tab}

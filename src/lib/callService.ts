@@ -15,6 +15,7 @@ import { AppLanguage, CallCandidate, CallMode, CallSession, CallStateStatus, LIM
 import { CallLogPayload, encodeCallLogText, formatCallLogSummaryText } from './callLog';
 import {
   db,
+  getApiBaseUrl,
   handleFirestoreError,
   logFirestoreError,
   OperationType,
@@ -25,7 +26,11 @@ export const CALL_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:global.stun.twilio.com:3478' },
     { urls: 'stun:openrelay.metered.ca:80' },
     {
       urls: 'turn:openrelay.metered.ca:80',
@@ -53,7 +58,7 @@ export const CALL_RTC_CONFIG: RTCConfiguration = {
       credential: 'openrelayproject',
     },
   ],
-  iceCandidatePoolSize: 6,
+  iceCandidatePoolSize: 8,
 };
 
 let dynamicIceServers: RTCIceServer[] | null = null;
@@ -63,7 +68,8 @@ export async function warmRtcConfig(): Promise<void> {
   if (typeof window === 'undefined') return;
   if (dynamicIceServers && Date.now() - lastIceFetchAt < 5 * 60 * 1000) return;
   try {
-    const resp = await fetch('/api/rtc-config');
+    const apiBase = getApiBaseUrl();
+    const resp = await fetch(`${apiBase}/api/rtc-config`);
     if (!resp.ok) return;
     const data = (await resp.json()) as { iceServers?: RTCIceServer[] };
     if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
@@ -79,7 +85,7 @@ export function getCallRtcConfig(): RTCConfiguration {
   if (dynamicIceServers && dynamicIceServers.length > 0) {
     return {
       iceServers: dynamicIceServers,
-      iceCandidatePoolSize: 6,
+      iceCandidatePoolSize: 8,
     };
   }
   return CALL_RTC_CONFIG;
@@ -313,6 +319,16 @@ export function subscribeCallHistory(
       logFirestoreError(err, OperationType.LIST, 'calls');
     }
   );
+}
+
+export async function fetchCallSessionById(callId: string): Promise<CallSession | null> {
+  if (!callId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'calls', callId));
+    return snap.exists() ? (snap.data() as CallSession) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function subscribeCallSession(

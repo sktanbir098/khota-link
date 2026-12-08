@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Download, PlusSquare, Share, WifiOff, X } from 'lucide-react';
+import { Download, ExternalLink, PlusSquare, Share, WifiOff, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWA';
 import { t } from '../lib/i18n';
+import { getPublicAppOrigin } from '../lib/shareLink';
 import { AppLanguage } from '../types/chat';
 
 interface InstallBtnProps {
@@ -38,21 +39,21 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
     <>
       {variant === 'card' ? (
         <div
-          className={`p-3.5 rounded-2xl bg-lime-50/80 dark:bg-[#23261d]/75 border border-lime-200 dark:border-[#3c422c] flex items-center justify-between gap-3 ${className}`}
+          className={`p-3.5 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] flex items-center justify-between gap-3 ${className}`}
         >
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0] flex items-center gap-2">
-              <Download className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Download className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
               <span>{t(lang, 'installAppBtn')}</span>
             </div>
-            <p className="text-xs text-slate-600 dark:text-[#a6a4ad] mt-0.5 leading-snug">
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
               {t(lang, 'installAppHint')}
             </p>
           </div>
           <button
             type="button"
             onClick={() => void handleClick()}
-            className="min-h-[38px] px-3.5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="min-h-[38px] px-3.5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span>{t(lang, 'installAppBtn')}</span>
@@ -63,7 +64,7 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
           type="button"
           onClick={() => void handleClick()}
           title={t(lang, 'installAppHint')}
-          className={`min-h-[38px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${className}`}
+          className={`min-h-[38px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${className}`}
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
           <span>{t(lang, 'installAppBtn')}</span>
@@ -77,25 +78,25 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-sm glass-panel border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-base font-bold text-slate-900 dark:text-[#f4f2f0]">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                 {t(lang, 'installAppBtn')}
               </h3>
               <button
                 type="button"
                 onClick={() => setShowInstructionsModal(false)}
                 aria-label="Close"
-                className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#23242b]"
+                className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             {isIOS ? (
-              <ol className="space-y-3 text-xs text-slate-700 dark:text-[#c7c5cc] leading-relaxed">
+              <ol className="space-y-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                 <li className="flex items-center gap-2.5">
-                  <Share className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+                  <Share className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
                   <span>
                     {lang === 'bn'
                       ? '১. Safari-এর নিচে Share বাটনে ট্যাপ করুন।'
@@ -103,7 +104,7 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
                   </span>
                 </li>
                 <li className="flex items-center gap-2.5">
-                  <PlusSquare className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+                  <PlusSquare className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
                   <span>
                     {lang === 'bn'
                       ? '২. "Add to Home Screen" সিলেক্ট করে Add দিন — এরপর ইন্টারনেট ছাড়াই খুলতে পারবেন!'
@@ -112,16 +113,43 @@ export const PWAInstallButton: React.FC<InstallBtnProps> = ({
                 </li>
               </ol>
             ) : (
-              <p className="text-xs text-slate-600 dark:text-[#c7c5cc] leading-relaxed">
-                {lang === 'bn'
-                  ? 'আপনার ব্রাউজারের মেনু (⋮) থেকে "Install app" বা "Add to Home screen" সিলেক্ট করলে LoopLy অফলাইনেও কাজ করবে।'
-                  : 'Open your browser menu (⋮) and choose "Install app" or "Add to Home screen" to launch LoopLy offline anytime.'}
-              </p>
+              <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <p>
+                  {lang === 'bn'
+                    ? 'Android Chrome-এ সরাসরি অ্যাপের লিংক খুলে মেনু (⋮) থেকে "Install app" দিন — কোনো টাকা ছাড়াই আসল অ্যাপ হিসেবে ইনস্টল হয়ে যাবে!'
+                    : 'Open the app directly in Chrome, then open browser menu (⋮) and choose "Install app" or "Add to Home screen" to install it like a real app for free.'}
+                </p>
+                <a
+                  href="/api/download/apk"
+                  download="LoopLy.apk"
+                  className="w-full min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-sm"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(lang, 'downloadRealApkBtn')}</span>
+                </a>
+                <a
+                  href={getPublicAppOrigin()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#0f131c] hover:bg-slate-50 dark:hover:bg-[#181e2c] text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(lang, 'openStandaloneBrowserBtn')}</span>
+                </a>
+                <a
+                  href="/api/download/web-bundle"
+                  download="looply-web-app.zip"
+                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#0f131c] hover:bg-slate-50 dark:hover:bg-[#181e2c] text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-[var(--looply-accent-text)] shrink-0" />
+                  <span>{t(lang, 'downloadWebBundleBtn')}</span>
+                </a>
+              </div>
             )}
             <button
               type="button"
               onClick={() => setShowInstructionsModal(false)}
-              className="w-full min-h-[40px] rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold"
+              className="w-full min-h-[40px] rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold transition-colors"
             >
               {lang === 'bn' ? 'ঠিক আছে' : 'Got it'}
             </button>

@@ -95,18 +95,18 @@ export const AppLockScreen: React.FC<Props> = ({
   }, [pushDigit, popDigit]);
 
   return (
-    <div className="fixed inset-0 z-[70] bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center p-5">
+    <div className="fixed inset-0 z-[70] bg-[#f6f8fc]/95 dark:bg-[#080a0f]/95 backdrop-blur-2xl flex flex-col items-center justify-center p-5">
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6 text-center"
+        className="w-full max-w-xs glass-panel border rounded-3xl p-6 shadow-2xl space-y-6 text-center"
       >
         <div className="space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-blue-600/12 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto">
+          <div className="w-12 h-12 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center mx-auto">
             <Lock className="w-6 h-6" />
           </div>
-          <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+          <h1 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
             {t(lang, 'appLockedTitle')}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -123,7 +123,7 @@ export const AppLockScreen: React.FC<Props> = ({
                 key={idx}
                 className={`w-3.5 h-3.5 rounded-full transition-all ${
                   filled
-                    ? 'bg-blue-600 scale-110'
+                    ? 'bg-[var(--looply-accent)] scale-110 shadow-sm'
                     : 'border-2 border-slate-300 dark:border-slate-700 bg-transparent'
                 }`}
               />
@@ -132,7 +132,7 @@ export const AppLockScreen: React.FC<Props> = ({
         </div>
 
         {errorText && (
-          <p className="text-xs font-medium text-red-600 dark:text-red-400 min-h-[18px]">
+          <p className="text-xs font-medium text-rose-600 dark:text-rose-400 min-h-[18px]">
             {cooldownSec > 0 ? `${t(lang, 'pinCooldownMsg')} ${cooldownSec}s` : errorText}
           </p>
         )}
@@ -145,7 +145,7 @@ export const AppLockScreen: React.FC<Props> = ({
               type="button"
               disabled={checking || cooldownSec > 0}
               onClick={() => pushDigit(num)}
-              className="min-h-[52px] rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 disabled:opacity-45 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white transition-all"
+              className="min-h-[52px] rounded-2xl bg-slate-100/90 dark:bg-[#161c28] border border-slate-200/70 dark:border-white/[0.07] hover:bg-slate-200/80 dark:hover:bg-[#1e2636] active:scale-95 disabled:opacity-45 text-lg font-bold font-mono-tabular text-slate-900 dark:text-slate-100 transition-all"
             >
               {num}
             </button>
@@ -157,7 +157,7 @@ export const AppLockScreen: React.FC<Props> = ({
             type="button"
             disabled={checking || cooldownSec > 0}
             onClick={() => pushDigit('0')}
-            className="min-h-[52px] rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 disabled:opacity-45 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white transition-all"
+            className="min-h-[52px] rounded-2xl bg-slate-100/90 dark:bg-[#161c28] border border-slate-200/70 dark:border-white/[0.07] hover:bg-slate-200/80 dark:hover:bg-[#1e2636] active:scale-95 disabled:opacity-45 text-lg font-bold font-mono-tabular text-slate-900 dark:text-slate-100 transition-all"
           >
             0
           </button>
@@ -166,7 +166,7 @@ export const AppLockScreen: React.FC<Props> = ({
             disabled={checking || digits.length === 0}
             onClick={popDigit}
             aria-label="Delete digit"
-            className="min-h-[52px] rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-all"
+            className="min-h-[52px] rounded-2xl bg-slate-100/90 dark:bg-[#161c28] border border-slate-200/70 dark:border-white/[0.07] hover:bg-slate-200/80 dark:hover:bg-[#1e2636] active:scale-95 disabled:opacity-40 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-all"
           >
             <Delete className="w-5 h-5" />
           </button>
@@ -175,7 +175,7 @@ export const AppLockScreen: React.FC<Props> = ({
         <button
           type="button"
           onClick={() => void onSignOut()}
-          className="w-full min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 transition-colors"
+          className="w-full min-h-[40px] px-3 rounded-xl text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-[#161c28] flex items-center justify-center gap-1.5 transition-colors"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span>{t(lang, 'unlockSwitchAccount')}</span>

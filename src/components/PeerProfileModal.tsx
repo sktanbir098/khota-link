@@ -54,8 +54,11 @@ interface Props {
   onOpenReport?: () => void;
   onSavePeerEmail: (email: string) => void;
   onToggleAutoOfferOfflineGmail: () => void;
-  onSendGmailAlert: (toEmail: string) => Promise<void>;
+  onSendGmailAlert: (
+    toEmail: string
+  ) => Promise<{ mode?: 'official' | 'gmail-oauth' | 'mailto'; mailtoUrl?: string } | void>;
   getGmailComposeUrl?: (toEmail: string) => string;
+  getMobileMailtoUrl?: (toEmail: string) => string;
   onStartCall?: (mode: CallMode) => void;
   onOpenStatus: (statuses: UserStatus[], index: number) => void;
   onPreviewPhoto?: (url: string, name: string) => void;
@@ -89,6 +92,7 @@ export const PeerProfileModal: React.FC<Props> = ({
   onToggleAutoOfferOfflineGmail,
   onSendGmailAlert,
   getGmailComposeUrl,
+  getMobileMailtoUrl,
   onStartCall,
   onOpenStatus,
   onPreviewPhoto,
@@ -139,9 +143,20 @@ export const PeerProfileModal: React.FC<Props> = ({
     setAlertStatusMsg(null);
     try {
       onSavePeerEmail(trimmedEmail);
-      await onSendGmailAlert(trimmedEmail);
+      const res = await onSendGmailAlert(trimmedEmail);
       setEditingEmail(false);
-      setAlertStatusMsg({ type: 'ok', text: `${t(lang, 'gmailAlertSent')} (${maskEmail(trimmedEmail)})` });
+      if (res && res.mode === 'mailto' && res.mailtoUrl) {
+        setAlertStatusMsg({
+          type: 'ok',
+          text: `${t(lang, 'gmailAlertOpenedMobile')} (${maskEmail(trimmedEmail)})`,
+        });
+        window.location.href = res.mailtoUrl;
+      } else {
+        setAlertStatusMsg({
+          type: 'ok',
+          text: `${t(lang, 'gmailAlertSent')} (${maskEmail(trimmedEmail)})`,
+        });
+      }
     } catch (err) {
       setAlertStatusMsg({
         type: 'err',
@@ -177,22 +192,22 @@ export const PeerProfileModal: React.FC<Props> = ({
         exit={{ opacity: 0, scale: 0.97, y: 14 }}
         transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl max-h-[92dvh] flex flex-col mobile-sheet-safe"
+        className="w-full max-w-md glass-panel border rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl max-h-[92dvh] flex flex-col mobile-sheet-safe"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/15" />
         </div>
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onClose}
               aria-label={t(lang, 'backBtn')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#202127] hover:bg-slate-200 dark:hover:bg-[#2a2b32] text-slate-700 dark:text-[#f4f2f0] shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#181e2c] hover:bg-slate-200 dark:hover:bg-[#20283a] text-slate-700 dark:text-slate-100 shrink-0 transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
               {t(lang, 'peerProfileTitle')}
             </h2>
           </div>
@@ -200,7 +215,7 @@ export const PeerProfileModal: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#202127] shrink-0"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -228,9 +243,9 @@ export const PeerProfileModal: React.FC<Props> = ({
                   size="xl"
                   isOnline={isOnline}
                   presenceTitle={presenceLabel}
-                  ringColorClass="ring-white dark:ring-[#15161b]"
+                  ringColorClass="ring-white dark:ring-[#0f131c]"
                 />
-                <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#23242b] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#f4f2f0] shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
+                <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#181e2c] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-100 shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
                   <Maximize2 className="w-3 h-3" />
                 </span>
               </button>
@@ -241,20 +256,20 @@ export const PeerProfileModal: React.FC<Props> = ({
                 size="xl"
                 isOnline={isOnline}
                 presenceTitle={presenceLabel}
-                ringColorClass="ring-white dark:ring-[#15161b]"
+                ringColorClass="ring-white dark:ring-[#0f131c]"
               />
             )}
 
             <div className="space-y-1.5">
-              <h3 className="font-display text-xl font-bold text-slate-900 dark:text-[#f4f2f0]">{displayName}</h3>
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-[#2a3024] text-xs font-semibold">
+              <h3 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">{displayName}</h3>
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-[#141924] border border-slate-200/70 dark:border-white/[0.08] text-xs font-semibold">
                 <span
-                  className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 dark:bg-[#d2f885]' : 'bg-rose-500'}`}
+                  className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-rose-500'}`}
                 />
                 <span
                   className={
                     isOnline
-                      ? 'text-emerald-700 dark:text-[#d2f885]'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-rose-600 dark:text-rose-400'
                   }
                 >
@@ -272,7 +287,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                     onClose();
                     onStartCall('audio');
                   }}
-                  className="min-h-[44px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition-colors shadow-sm"
                 >
                   <Phone className="w-4 h-4 shrink-0" />
                   <span>{t(lang, 'voiceCall')}</span>
@@ -284,7 +299,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                     onClose();
                     onStartCall('video');
                   }}
-                  className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#25262c] dark:hover:bg-[#2f3038] border border-transparent dark:border-[#34353c] text-white dark:text-[#f4f2f0] text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-[#181e2c] dark:hover:bg-[#20283a] border border-transparent dark:border-white/[0.1] text-white dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
                 >
                   <Video className="w-4 h-4 shrink-0" />
                   <span>{t(lang, 'videoCall')}</span>
@@ -298,12 +313,12 @@ export const PeerProfileModal: React.FC<Props> = ({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.22, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-            className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-1"
+            className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-1"
           >
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-[#777780]">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               {t(lang, 'bioLabel')}
             </div>
-            <p className="text-sm text-slate-800 dark:text-[#e6e5e7] leading-relaxed">
+            <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
               {peerProfile?.bio?.trim() ? peerProfile.bio : t(lang, 'noBioYet')}
             </p>
           </motion.div>
@@ -313,10 +328,10 @@ export const PeerProfileModal: React.FC<Props> = ({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.22, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-            className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3"
+            className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-[#3f6212]/10 dark:bg-[#d2f885]/12 text-[#3f6212] dark:text-[#d2f885] flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                 {chat.channel === 'gmail' ? (
                   <Mail className="w-4 h-4" />
                 ) : (
@@ -324,14 +339,14 @@ export const PeerProfileModal: React.FC<Props> = ({
                 )}
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-900 dark:text-[#f4f2f0]">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                   {chat.channel === 'gmail'
                     ? 'Gmail Chat'
                     : chat.channel === 'phone'
                     ? 'Invite Code Chat'
                     : 'Nearby Direct'}
                 </div>
-                <div className="text-xs text-slate-500 dark:text-[#a6a4ad] font-mono-tabular truncate">
+                <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
                   {resolvedPeerHint}
                 </div>
               </div>
@@ -343,8 +358,8 @@ export const PeerProfileModal: React.FC<Props> = ({
                 aria-pressed={isPinned}
                 className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
                   isPinned
-                    ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814]'
-                    : 'bg-white dark:bg-[#25262c] border border-slate-200 dark:border-[#34353c] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-100 dark:hover:bg-[#2f3038]'
+                    ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                    : 'bg-white dark:bg-[#181e2c] border border-slate-200 dark:border-white/[0.1] text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#20283a]'
                 }`}
               >
                 {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
@@ -358,7 +373,7 @@ export const PeerProfileModal: React.FC<Props> = ({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.22, delay: 0.09, ease: [0.16, 1, 0.3, 1] }}
-            className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3"
+            className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3"
           >
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               {t(lang, 'notifSoundSection')}
@@ -444,7 +459,7 @@ export const PeerProfileModal: React.FC<Props> = ({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.22, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
-            className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3"
+            className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3"
           >
             <div className="space-y-0.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -456,12 +471,12 @@ export const PeerProfileModal: React.FC<Props> = ({
             </div>
 
             {!editingEmail && isEmailValid ? (
-              <div className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 flex items-center justify-between gap-2">
+              <div className="px-3 py-2.5 rounded-xl bg-white dark:bg-[#0f131c] border border-emerald-200 dark:border-emerald-900/60 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
                     {t(lang, 'sendingToGmailLabel')}
                   </div>
-                  <div className="text-xs font-mono-tabular font-semibold text-slate-900 dark:text-white truncate">
+                  <div className="text-xs font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 truncate">
                     {maskEmail(trimmedEmail)}
                   </div>
                 </div>
@@ -471,7 +486,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                     setEmailInput('');
                     setEditingEmail(true);
                   }}
-                  className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                  className="text-[11px] font-semibold text-[var(--looply-accent-text)] hover:underline shrink-0"
                 >
                   {t(lang, 'editEmailBtn')}
                 </button>
@@ -487,7 +502,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                   }}
                   placeholder={t(lang, 'recipientGmailPlaceholder')}
                   aria-label={t(lang, 'recipientGmailLabel')}
-                  className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                 />
                 <button
                   type="button"
@@ -496,7 +511,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                     if (isEmailValid) setEditingEmail(false);
                   }}
                   disabled={!emailInput.trim() || !isEmailValid}
-                  className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0"
+                  className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#181e2c] hover:bg-slate-100 dark:hover:bg-[#20283a] disabled:opacity-40 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0"
                 >
                   {emailSavedFeedback ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : null}
                   <span>{emailSavedFeedback ? t(lang, 'copied').replace('!', '') : t(lang, 'saveGmailBtn')}</span>
@@ -531,7 +546,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                 aria-checked={autoOfferOfflineGmail}
                 onClick={onToggleAutoOfferOfflineGmail}
                 className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
-                  autoOfferOfflineGmail ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                  autoOfferOfflineGmail ? 'bg-[var(--looply-accent)]' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               >
                 <span
@@ -553,7 +568,7 @@ export const PeerProfileModal: React.FC<Props> = ({
                 type="button"
                 disabled={!isEmailValid || sendingAlert}
                 onClick={handleSendAlertNow}
-                className="w-full min-h-[42px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-40 text-white dark:text-[#1d2814] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-40 text-[var(--looply-accent-fg)] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
               >
                 {sendingAlert ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -563,17 +578,31 @@ export const PeerProfileModal: React.FC<Props> = ({
                 <span>{sendingAlert ? t(lang, 'sendingGmailAlert') : t(lang, 'sendGmailAlertBtn')}</span>
               </button>
 
-              {isEmailValid && getGmailComposeUrl && officialMailerReady === false && (
-                <a
-                  href={getGmailComposeUrl(trimmedEmail)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => handleSaveEmail()}
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/90 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>{t(lang, 'openGmailAppBtn')}</span>
-                </a>
+              {isEmailValid && officialMailerReady !== true && (getMobileMailtoUrl || getGmailComposeUrl) && (
+                <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 gap-2">
+                  {getMobileMailtoUrl && (
+                    <a
+                      href={getMobileMailtoUrl(trimmedEmail)}
+                      onClick={() => handleSaveEmail()}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors touch-manipulation"
+                    >
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t(lang, 'openMobileGmailAppBtn')}</span>
+                    </a>
+                  )}
+                  {getGmailComposeUrl && (
+                    <a
+                      href={getGmailComposeUrl(trimmedEmail)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => handleSaveEmail()}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-[var(--looply-accent-border)] bg-[var(--looply-accent-soft)] hover:opacity-90 text-[var(--looply-accent-text)] text-xs font-semibold flex items-center justify-center gap-1.5 transition-opacity touch-manipulation"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t(lang, 'gmailWebFallbackBtn')}</span>
+                    </a>
+                  )}
+                </div>
               )}
             </div>
 
@@ -583,21 +612,34 @@ export const PeerProfileModal: React.FC<Props> = ({
                   className={`text-[11px] font-medium ${
                     alertStatusMsg.type === 'ok'
                       ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-red-600 dark:text-red-400'
+                      : 'text-rose-600 dark:text-rose-400'
                   }`}
                 >
                   {alertStatusMsg.text}
                 </p>
-                {alertStatusMsg.type === 'err' && isEmailValid && getGmailComposeUrl && officialMailerReady !== false && (
-                  <a
-                    href={getGmailComposeUrl(trimmedEmail)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full min-h-[40px] px-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>{t(lang, 'openGmailAppBtn')}</span>
-                  </a>
+                {alertStatusMsg.type === 'err' && isEmailValid && officialMailerReady === true && (getMobileMailtoUrl || getGmailComposeUrl) && (
+                  <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 gap-2">
+                    {getMobileMailtoUrl && (
+                      <a
+                        href={getMobileMailtoUrl(trimmedEmail)}
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors touch-manipulation"
+                      >
+                        <Mail className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{t(lang, 'openMobileGmailAppBtn')}</span>
+                      </a>
+                    )}
+                    {getGmailComposeUrl && (
+                      <a
+                        href={getGmailComposeUrl(trimmedEmail)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full min-h-[40px] px-3 rounded-xl border border-[var(--looply-accent-border)] bg-[var(--looply-accent-soft)] hover:opacity-90 text-[var(--looply-accent-text)] text-xs font-semibold flex items-center justify-center gap-1.5 transition-opacity touch-manipulation"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{t(lang, 'gmailWebFallbackBtn')}</span>
+                      </a>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -611,12 +653,12 @@ export const PeerProfileModal: React.FC<Props> = ({
             className="space-y-2.5"
           >
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
-              <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <Sparkles className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
               <span>{t(lang, 'activeStatuses')}</span>
             </div>
 
             {peerStatuses.length === 0 ? (
-              <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+              <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-white/[0.1] text-center text-xs text-slate-500 dark:text-slate-400">
                 {t(lang, 'noActiveStatus')}
               </div>
             ) : (

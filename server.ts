@@ -1,4 +1,7 @@
+import { createRequire } from 'module';
+import type WebPushType from 'web-push';
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -7,6 +10,10 @@ import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 import { WebSocket, WebSocketServer } from 'ws';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { computeAppVersionHash } from './versionHash';
+
+const require = createRequire(import.meta.url);
+const webpush = require('web-push') as typeof WebPushType;
 
 dotenv.config();
 
@@ -280,16 +287,861 @@ async function startServer() {
     res.json({ status: 'ok' });
   });
 
-  const getFirebaseApiKey = (): string => {
-    if (process.env.FIREBASE_WEB_API_KEY) return process.env.FIREBASE_WEB_API_KEY;
+  const getFirebaseAppletConfig = (): {
+    apiKey: string;
+    projectId: string;
+    firestoreDatabaseId: string;
+  } => {
+    let apiKey = process.env.FIREBASE_WEB_API_KEY || '';
+    let projectId = '';
+    let firestoreDatabaseId = '(default)';
     try {
       const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
-      return typeof parsed.apiKey === 'string' ? parsed.apiKey : '';
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        apiKey?: string;
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      if (!apiKey && typeof parsed.apiKey === 'string') apiKey = parsed.apiKey;
+      if (typeof parsed.projectId === 'string') projectId = parsed.projectId;
+      if (typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) {
+        firestoreDatabaseId = parsed.firestoreDatabaseId.trim();
+      }
     } catch {
-      return '';
+      // Ignore config read error
+    }
+    return { apiKey, projectId, firestoreDatabaseId };
+  };
+
+  const getFirebaseApiKey = (): string => getFirebaseAppletConfig().apiKey;
+
+  const verifyFirebaseIdToken = async (
+    idToken: string
+  ): Promise<{ uid: string; email: string } | null> => {
+    const fbApiKey = getFirebaseApiKey();
+    if (!fbApiKey || !idToken) return null;
+    try {
+      const lookupRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(fbApiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (!lookupRes.ok) return null;
+      const lookupData = (await lookupRes.json()) as {
+        users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      };
+      const fbUser = lookupData?.users?.[0];
+      if (!fbUser?.localId || fbUser.emailVerified === false) return null;
+      return {
+        uid: fbUser.localId,
+        email: typeof fbUser.email === 'string' ? fbUser.email : '',
+      };
+    } catch {
+      return null;
     }
   };
+
+  // --- WhatsApp-Style Real-Time Web Push (VAPID) + /ws/push Delivery ---
+  const VAPID_KEYS_FILE = path.resolve(__dirname, '.vapid-keys.json');
+  const PUSH_SUBS_FILE = path.resolve(__dirname, '.push-subscriptions.json');
+  const APP_RELEASE_FILE = path.resolve(__dirname, '.app-release.json');
+
+  interface StoredPushSubscription {
+    endpoint: string;
+    expirationTime: number | null;
+    keys: {
+      p256dh: string;
+      auth: string;
+    };
+    platform: string;
+    appVersion?: string;
+    remindedVersion?: string;
+    updatedAt: number;
+  }
+
+  interface AppReleaseState {
+    version: string;
+    previousVersion?: string;
+    releaseNote: string;
+    updatedAt: number;
+  }
+
+  const OWNER_ADMIN_EMAILS = new Set(
+    (process.env.ADMIN_EMAILS || 'skt386431@gmail.com')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const isOwnerAdmin = (email: string): boolean =>
+    Boolean(email && OWNER_ADMIN_EMAILS.has(email.trim().toLowerCase()));
+
+  const loadOrCreateVapidKeys = (): { publicKey: string; privateKey: string; subject: string } => {
+    const subject = (process.env.VAPID_SUBJECT || 'mailto:alerts@looply.app').trim();
+    const envPub = process.env.VAPID_PUBLIC_KEY?.trim() || '';
+    const envPriv = process.env.VAPID_PRIVATE_KEY?.trim() || '';
+    if (envPub && envPriv) {
+      return { publicKey: envPub, privateKey: envPriv, subject };
+    }
+    try {
+      if (fs.existsSync(VAPID_KEYS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(VAPID_KEYS_FILE, 'utf8')) as {
+          publicKey?: string;
+          privateKey?: string;
+        };
+        if (parsed.publicKey && parsed.privateKey) {
+          return { publicKey: parsed.publicKey, privateKey: parsed.privateKey, subject };
+        }
+      }
+    } catch {
+      // Regenerate below if unreadable
+    }
+    const generated = webpush.generateVAPIDKeys();
+    try {
+      fs.writeFileSync(
+        VAPID_KEYS_FILE,
+        JSON.stringify({ publicKey: generated.publicKey, privateKey: generated.privateKey }, null, 2),
+        { mode: 0o600 }
+      );
+    } catch {
+      // Non-fatal if read-only disk
+    }
+    return { publicKey: generated.publicKey, privateKey: generated.privateKey, subject };
+  };
+
+  const vapidConfig = loadOrCreateVapidKeys();
+  let webPushReady = false;
+  try {
+    webpush.setVapidDetails(vapidConfig.subject, vapidConfig.publicKey, vapidConfig.privateKey);
+    webPushReady = true;
+  } catch (err) {
+    console.warn('Web Push VAPID setup skipped:', err);
+  }
+
+  const pushSubsByUid = new Map<string, StoredPushSubscription[]>();
+  try {
+    if (fs.existsSync(PUSH_SUBS_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(PUSH_SUBS_FILE, 'utf8')) as Record<
+        string,
+        StoredPushSubscription[]
+      >;
+      if (raw && typeof raw === 'object') {
+        for (const [uid, list] of Object.entries(raw)) {
+          if (Array.isArray(list) && list.length > 0) {
+            pushSubsByUid.set(uid, list.slice(0, 12));
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupted cache on boot
+  }
+
+  const persistPushSubscriptions = () => {
+    try {
+      const obj: Record<string, StoredPushSubscription[]> = {};
+      for (const [uid, list] of pushSubsByUid.entries()) {
+        if (list.length > 0) obj[uid] = list;
+      }
+      fs.writeFileSync(PUSH_SUBS_FILE, JSON.stringify(obj), { mode: 0o600 });
+    } catch {
+      // Ignore disk write failure
+    }
+  };
+
+  const pushSocketsByUid = new Map<string, Set<WebSocket>>();
+  const pushSocketVersionByWs = new WeakMap<WebSocket, string>();
+
+  let cachedHashValue = '';
+  let cachedHashAt = 0;
+  const getLiveServerAppVersion = (): string => {
+    const now = Date.now();
+    if (cachedHashValue && now - cachedHashAt < 4000) {
+      return cachedHashValue;
+    }
+    try {
+      cachedHashValue = computeAppVersionHash(__dirname);
+      cachedHashAt = now;
+    } catch {
+      cachedHashValue = cachedHashValue || '1.0.0';
+    }
+    return cachedHashValue;
+  };
+
+  let releaseState: AppReleaseState = (() => {
+    const initialVer = getLiveServerAppVersion();
+    try {
+      if (fs.existsSync(APP_RELEASE_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(APP_RELEASE_FILE, 'utf8')) as Partial<AppReleaseState>;
+        if (typeof parsed.version === 'string' && parsed.version.trim()) {
+          return {
+            version: parsed.version.trim(),
+            previousVersion: typeof parsed.previousVersion === 'string' ? parsed.previousVersion : undefined,
+            releaseNote: typeof parsed.releaseNote === 'string' ? parsed.releaseNote : '',
+            updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+          };
+        }
+      }
+    } catch {
+      // Fall back to fresh state
+    }
+    return {
+      version: initialVer,
+      releaseNote: '',
+      updatedAt: Date.now(),
+    };
+  })();
+
+  const persistReleaseState = () => {
+    try {
+      fs.writeFileSync(APP_RELEASE_FILE, JSON.stringify(releaseState, null, 2), { mode: 0o600 });
+    } catch {
+      // Ignore read-only disk error
+    }
+  };
+
+  let reminderDispatchInFlight = false;
+  const sendUpdateRemindersToOldDevices = async (opts: {
+    targetVersion: string;
+    releaseNote?: string;
+    forceResend?: boolean;
+  }): Promise<{
+    remindedPushCount: number;
+    notifiedWsCount: number;
+    oldDeviceCount: number;
+    totalDeviceCount: number;
+  }> => {
+    const targetVersion = opts.targetVersion;
+    const noteText = sanitizeSingleLine(opts.releaseNote ?? releaseState.releaseNote ?? '', 160);
+    const updatedAt = releaseState.updatedAt || Date.now();
+
+    let notifiedWsCount = 0;
+    const wsFrame = JSON.stringify({
+      type: 'app-update',
+      version: targetVersion,
+      releaseNote: noteText,
+      updatedAt,
+    });
+    for (const socks of pushSocketsByUid.values()) {
+      for (const ws of socks) {
+        const clientVer = pushSocketVersionByWs.get(ws) || '';
+        if (ws.readyState === WebSocket.OPEN && clientVer !== targetVersion) {
+          try {
+            ws.send(wsFrame);
+            notifiedWsCount += 1;
+          } catch {
+            // Ignore closed socket
+          }
+        }
+      }
+    }
+
+    let remindedPushCount = 0;
+    let oldDeviceCount = 0;
+    let totalDeviceCount = 0;
+
+    if (reminderDispatchInFlight && !opts.forceResend) {
+      for (const subs of pushSubsByUid.values()) {
+        for (const sub of subs) {
+          totalDeviceCount += 1;
+          if ((sub.appVersion || '') !== targetVersion) oldDeviceCount += 1;
+        }
+      }
+      return { remindedPushCount, notifiedWsCount, oldDeviceCount, totalDeviceCount };
+    }
+
+    reminderDispatchInFlight = true;
+    try {
+      const bodyText = noteText
+        ? `${noteText} — Tap to update now.`
+        : 'A new version of LoopLy is ready. Tap to update right inside the app!';
+      const payloadJson = JSON.stringify({
+        title: 'LoopLy Update Available',
+        body: bodyText,
+        chatId: '',
+        senderName: 'LoopLy',
+        icon: '/pwa-192x192.png',
+        isAppUpdate: true,
+        targetVersion,
+        releaseNote: noteText,
+        timestamp: Date.now(),
+      });
+
+      let subsChanged = false;
+      for (const [uid, subs] of Array.from(pushSubsByUid.entries())) {
+        const remaining: StoredPushSubscription[] = [];
+        await Promise.all(
+          subs.map(async (sub) => {
+            totalDeviceCount += 1;
+            const isOld = (sub.appVersion || '') !== targetVersion;
+            if (!isOld) {
+              remaining.push(sub);
+              return;
+            }
+            oldDeviceCount += 1;
+            const alreadyReminded = sub.remindedVersion === targetVersion;
+            if (!webPushReady || (alreadyReminded && !opts.forceResend)) {
+              remaining.push(sub);
+              return;
+            }
+            try {
+              await webpush.sendNotification(
+                {
+                  endpoint: sub.endpoint,
+                  expirationTime: sub.expirationTime,
+                  keys: sub.keys,
+                },
+                payloadJson,
+                { TTL: 86400, urgency: 'high' }
+              );
+              remindedPushCount += 1;
+              remaining.push({ ...sub, remindedVersion: targetVersion });
+              subsChanged = true;
+            } catch (err) {
+              const statusCode = (err as { statusCode?: number })?.statusCode;
+              console.warn('webpush update reminder failed:', statusCode, (err as Error)?.message);
+              if (
+                statusCode === 400 ||
+                statusCode === 401 ||
+                statusCode === 403 ||
+                statusCode === 404 ||
+                statusCode === 410
+              ) {
+                subsChanged = true;
+              } else {
+                remaining.push(sub);
+              }
+            }
+          })
+        );
+        if (remaining.length !== subs.length) {
+          subsChanged = true;
+        }
+        if (remaining.length > 0) {
+          pushSubsByUid.set(uid, remaining);
+        } else {
+          pushSubsByUid.delete(uid);
+        }
+      }
+
+      if (subsChanged) {
+        persistPushSubscriptions();
+      }
+    } finally {
+      reminderDispatchInFlight = false;
+    }
+
+    return { remindedPushCount, notifiedWsCount, oldDeviceCount, totalDeviceCount };
+  };
+
+  const syncReleaseStateWithCurrentBuild = (autoNotifyIfChanged = true): AppReleaseState => {
+    const currentVersion = getLiveServerAppVersion();
+    if (currentVersion && currentVersion !== releaseState.version) {
+      const prev = releaseState.version;
+      releaseState = {
+        version: currentVersion,
+        previousVersion: prev,
+        releaseNote: '',
+        updatedAt: Date.now(),
+      };
+      persistReleaseState();
+      if (autoNotifyIfChanged) {
+        void sendUpdateRemindersToOldDevices({
+          targetVersion: currentVersion,
+          releaseNote: '',
+          forceResend: false,
+        });
+      }
+    }
+    return releaseState;
+  };
+
+  app.use('/api/push', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured: webPushReady,
+      publicKey: webPushReady ? vapidConfig.publicKey : '',
+    });
+  });
+
+  app.get('/api/push/fcm-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const vapidKey = (
+      process.env.VITE_FIREBASE_VAPID_KEY ||
+      process.env.FIREBASE_VAPID_KEY ||
+      ''
+    ).trim();
+    res.json({
+      configured: vapidKey.length >= 40,
+      vapidKey: vapidKey.length >= 40 ? vapidKey : '',
+    });
+  });
+
+  app.post('/api/push/register', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: 'Unauthorized push registration.' });
+      return;
+    }
+
+    const ipLimit = checkRateLimit(`pushreg:${verified.uid}`, 40, 10 * 60 * 1000);
+    if (!ipLimit.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many registration updates.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      subscription?: {
+        endpoint?: string;
+        expirationTime?: number | null;
+        keys?: { p256dh?: string; auth?: string };
+      };
+      platform?: string;
+      appVersion?: string;
+    };
+
+    const sub = body.subscription;
+    const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint.trim() : '';
+    const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
+    const authKey = typeof sub?.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
+    const cleanAppVersion = sanitizeSingleLine(
+      typeof body.appVersion === 'string' ? body.appVersion : '',
+      32
+    );
+
+    if (
+      !endpoint ||
+      endpoint.length > 800 ||
+      !endpoint.startsWith('https://') ||
+      !p256dh ||
+      p256dh.length > 300 ||
+      !authKey ||
+      authKey.length > 200
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid push subscription payload.' });
+      return;
+    }
+
+    const existing = pushSubsByUid.get(verified.uid) || [];
+    const prevEntry = existing.find((item) => item.endpoint === endpoint);
+    const entry: StoredPushSubscription = {
+      endpoint,
+      expirationTime: typeof sub?.expirationTime === 'number' ? sub.expirationTime : null,
+      keys: { p256dh, auth: authKey },
+      platform: sanitizeSingleLine(typeof body.platform === 'string' ? body.platform : 'web', 40) || 'web',
+      ...(cleanAppVersion ? { appVersion: cleanAppVersion } : prevEntry?.appVersion ? { appVersion: prevEntry.appVersion } : {}),
+      ...(prevEntry?.remindedVersion ? { remindedVersion: prevEntry.remindedVersion } : {}),
+      updatedAt: Date.now(),
+    };
+
+    const filtered = existing.filter((item) => item.endpoint !== endpoint);
+    filtered.unshift(entry);
+    pushSubsByUid.set(verified.uid, filtered.slice(0, 12));
+    persistPushSubscriptions();
+
+    res.json({ ok: true, deviceCount: pushSubsByUid.get(verified.uid)?.length || 1 });
+  });
+
+  app.post('/api/push/unregister', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: 'Unauthorized.' });
+      return;
+    }
+
+    const body = (req.body || {}) as { endpoint?: string };
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    if (endpoint) {
+      const existing = pushSubsByUid.get(verified.uid) || [];
+      const next = existing.filter((item) => item.endpoint !== endpoint);
+      if (next.length > 0) {
+        pushSubsByUid.set(verified.uid, next);
+      } else {
+        pushSubsByUid.delete(verified.uid);
+      }
+    } else {
+      pushSubsByUid.delete(verified.uid);
+    }
+    persistPushSubscriptions();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/notify', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: 'Unauthorized.' });
+      return;
+    }
+
+    const rate = checkRateLimit(`pushnotify:${verified.uid}`, 90, 60 * 1000);
+    if (!rate.allowed) {
+      res.status(429).json({ ok: false, error: 'Push rate limit reached.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      chatId?: string;
+      messageId?: string;
+      recipientUids?: string[];
+      senderName?: string;
+      senderPhoto?: string;
+      messagePreview?: string;
+      isCall?: boolean;
+      callMode?: 'audio' | 'video';
+    };
+
+    const chatId = typeof body.chatId === 'string' ? body.chatId.trim() : '';
+    const messageId =
+      typeof body.messageId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(body.messageId.trim())
+        ? body.messageId.trim()
+        : '';
+    if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
+      res.status(400).json({ ok: false, error: 'Invalid chatId.' });
+      return;
+    }
+
+    const requestedRecipients = Array.isArray(body.recipientUids)
+      ? body.recipientUids.filter(
+          (id): id is string =>
+            typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && id !== verified.uid
+        )
+      : [];
+    if (requestedRecipients.length === 0) {
+      res.json({ ok: true, deliveredCount: 0, webPushCount: 0, wsCount: 0 });
+      return;
+    }
+
+    // Verify caller & target recipients are actual participants of this Firestore chat
+    const fbCfg = getFirebaseAppletConfig();
+    if (!fbCfg.projectId) {
+      res.status(500).json({ ok: false, error: 'Firebase project config missing.' });
+      return;
+    }
+
+    let verifiedRecipients: string[] = [];
+    const firestoreSubsByUid = new Map<string, StoredPushSubscription[]>();
+    try {
+      const chatUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        fbCfg.projectId
+      )}/databases/${encodeURIComponent(fbCfg.firestoreDatabaseId)}/documents/chats/${encodeURIComponent(chatId)}`;
+      const tokensUrl = `${chatUrl}/push_tokens?pageSize=30`;
+
+      const [chatDocRes, tokensDocRes] = await Promise.all([
+        fetch(chatUrl, { headers: { Authorization: `Bearer ${idToken}` } }),
+        webPushReady
+          ? fetch(tokensUrl, { headers: { Authorization: `Bearer ${idToken}` } }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (!chatDocRes.ok) {
+        res.status(403).json({ ok: false, error: 'Not authorized for this chat.' });
+        return;
+      }
+      const chatDocJson = (await chatDocRes.json()) as {
+        fields?: {
+          participantIds?: {
+            arrayValue?: {
+              values?: Array<{ stringValue?: string }>;
+            };
+          };
+        };
+      };
+      const participantIds = (chatDocJson.fields?.participantIds?.arrayValue?.values || [])
+        .map((v) => v.stringValue || '')
+        .filter(Boolean);
+      if (!participantIds.includes(verified.uid)) {
+        res.status(403).json({ ok: false, error: 'Not a participant in this chat.' });
+        return;
+      }
+      const participantSet = new Set(participantIds);
+      verifiedRecipients = requestedRecipients.filter((uid) => participantSet.has(uid));
+
+      if (tokensDocRes && !tokensDocRes.ok) {
+        console.warn('Firestore push_tokens read returned HTTP', tokensDocRes.status);
+      }
+
+      if (tokensDocRes && tokensDocRes.ok && verifiedRecipients.length > 0) {
+        const targetSet = new Set(verifiedRecipients);
+        const tokensJson = (await tokensDocRes.json().catch(() => ({}))) as {
+          documents?: Array<{
+            fields?: {
+              uid?: { stringValue?: string };
+              endpoint?: { stringValue?: string };
+              p256dh?: { stringValue?: string };
+              auth?: { stringValue?: string };
+              platform?: { stringValue?: string };
+            };
+          }>;
+        };
+        for (const docItem of tokensJson.documents || []) {
+          const f = docItem.fields;
+          const tUid = f?.uid?.stringValue?.trim() || '';
+          const endpoint = f?.endpoint?.stringValue?.trim() || '';
+          const p256dh = f?.p256dh?.stringValue?.trim() || '';
+          const authKey = f?.auth?.stringValue?.trim() || '';
+          const platform = sanitizeSingleLine(f?.platform?.stringValue || 'web', 40) || 'web';
+          if (
+            !tUid ||
+            !targetSet.has(tUid) ||
+            !endpoint.startsWith('https://') ||
+            !p256dh ||
+            !authKey
+          ) {
+            continue;
+          }
+          const arr = firestoreSubsByUid.get(tUid) || [];
+          arr.push({
+            endpoint,
+            expirationTime: null,
+            keys: { p256dh, auth: authKey },
+            platform,
+            updatedAt: Date.now(),
+          });
+          firestoreSubsByUid.set(tUid, arr);
+        }
+      }
+    } catch {
+      res.status(500).json({ ok: false, error: 'Could not verify chat membership.' });
+      return;
+    }
+
+    if (verifiedRecipients.length === 0) {
+      res.json({ ok: true, deliveredCount: 0, webPushCount: 0, wsCount: 0 });
+      return;
+    }
+
+    const senderName =
+      sanitizeSingleLine(typeof body.senderName === 'string' ? body.senderName : '', 80) || 'LoopLy';
+    const isCall = Boolean(body.isCall);
+    const callMode = body.callMode === 'video' ? 'video' : 'audio';
+    const rawPreview =
+      typeof body.messagePreview === 'string' ? body.messagePreview.trim().slice(0, 220) : '';
+    const cleanBody = isCall
+      ? callMode === 'video'
+        ? 'Incoming video call — Tap to answer'
+        : 'Incoming voice call — Tap to answer'
+      : rawPreview || 'New message received';
+    const safeIcon =
+      typeof body.senderPhoto === 'string' &&
+      /^https:\/\//i.test(body.senderPhoto.trim()) &&
+      body.senderPhoto.trim().length <= 500
+        ? body.senderPhoto.trim()
+        : '/pwa-192x192.png';
+
+    const pushPayload = {
+      title: senderName,
+      body: cleanBody,
+      chatId,
+      messageId,
+      dedupeKey: messageId ? `${isCall ? 'call' : 'msg'}:${messageId}` : '',
+      senderUid: verified.uid,
+      senderName,
+      icon: safeIcon,
+      isCall,
+      callMode,
+      timestamp: Date.now(),
+    };
+    const pushPayloadJson = JSON.stringify(pushPayload);
+
+    let webPushCount = 0;
+    let wsCount = 0;
+    let subsChanged = false;
+
+    for (const targetUid of verifiedRecipients) {
+      // 1. Live WebSocket push (instant delivery for backgrounded APK/browser sessions)
+      const socks = pushSocketsByUid.get(targetUid);
+      if (socks && socks.size > 0) {
+        const wsFrame = JSON.stringify({ type: 'push', payload: pushPayload });
+        for (const ws of socks) {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(wsFrame);
+              wsCount += 1;
+            } catch {
+              // Ignore closed socket
+            }
+          }
+        }
+      }
+
+      // 2. W3C Web Push (wakes closed PWA / Chrome / mobile devices even with app closed!)
+      if (webPushReady) {
+        const memSubs = pushSubsByUid.get(targetUid) || [];
+        const dbSubs = firestoreSubsByUid.get(targetUid) || [];
+        const byEndpoint = new Map<string, StoredPushSubscription>();
+        for (const s of memSubs) {
+          byEndpoint.set(s.endpoint, s);
+        }
+        for (const s of dbSubs) {
+          if (!byEndpoint.has(s.endpoint)) {
+            byEndpoint.set(s.endpoint, s);
+            subsChanged = true;
+          }
+        }
+        const subs = Array.from(byEndpoint.values()).slice(0, 12);
+        if (subs.length > 0) {
+          const remaining: StoredPushSubscription[] = [];
+          await Promise.all(
+            subs.map(async (sub) => {
+              try {
+                await webpush.sendNotification(
+                  {
+                    endpoint: sub.endpoint,
+                    expirationTime: sub.expirationTime,
+                    keys: sub.keys,
+                  },
+                  pushPayloadJson,
+                  { TTL: 86400, urgency: 'high' }
+                );
+                webPushCount += 1;
+                remaining.push(sub);
+              } catch (err) {
+                const statusCode = (err as { statusCode?: number })?.statusCode;
+                console.warn('webpush.sendNotification failed:', statusCode, (err as Error)?.message);
+                if (
+                  statusCode === 400 ||
+                  statusCode === 401 ||
+                  statusCode === 403 ||
+                  statusCode === 404 ||
+                  statusCode === 410
+                ) {
+                  subsChanged = true;
+                } else {
+                  remaining.push(sub);
+                }
+              }
+            })
+          );
+          if (remaining.length !== memSubs.length || dbSubs.length > 0) {
+            if (remaining.length > 0) {
+              pushSubsByUid.set(targetUid, remaining);
+            } else {
+              pushSubsByUid.delete(targetUid);
+            }
+            subsChanged = true;
+          }
+        }
+      }
+    }
+
+    if (subsChanged) {
+      persistPushSubscriptions();
+    }
+
+    res.json({
+      ok: true,
+      deliveredCount: webPushCount + wsCount,
+      webPushCount,
+      wsCount,
+    });
+  });
+
+  app.post('/api/push/test', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: 'Unauthorized.' });
+      return;
+    }
+
+    const rate = checkRateLimit(`pushtest:${verified.uid}`, 12, 60 * 1000);
+    if (!rate.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many test push requests.' });
+      return;
+    }
+
+    if (!webPushReady) {
+      res.status(503).json({ ok: false, error: 'Web Push VAPID is not configured on server.' });
+      return;
+    }
+
+    const memSubs = pushSubsByUid.get(verified.uid) || [];
+    if (memSubs.length === 0) {
+      res.json({ ok: true, sentCount: 0, deviceCount: 0 });
+      return;
+    }
+
+    const testPayload = JSON.stringify({
+      title: 'LoopLy',
+      body: 'Closed-app push notifications are active on this device!',
+      chatId: '',
+      senderName: 'LoopLy',
+      icon: '/pwa-192x192.png',
+      isTest: true,
+      timestamp: Date.now(),
+    });
+
+    let sentCount = 0;
+    let subsChanged = false;
+    const remaining: StoredPushSubscription[] = [];
+
+    await Promise.all(
+      memSubs.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              expirationTime: sub.expirationTime,
+              keys: sub.keys,
+            },
+            testPayload,
+            { TTL: 300, urgency: 'high' }
+          );
+          sentCount += 1;
+          remaining.push(sub);
+        } catch (err) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          console.warn('webpush test failed:', statusCode, (err as Error)?.message);
+          if (
+            statusCode === 400 ||
+            statusCode === 401 ||
+            statusCode === 403 ||
+            statusCode === 404 ||
+            statusCode === 410
+          ) {
+            subsChanged = true;
+          } else {
+            remaining.push(sub);
+          }
+        }
+      })
+    );
+
+    if (subsChanged) {
+      if (remaining.length > 0) {
+        pushSubsByUid.set(verified.uid, remaining);
+      } else {
+        pushSubsByUid.delete(verified.uid);
+      }
+      persistPushSubscriptions();
+    }
+
+    res.json({
+      ok: true,
+      sentCount,
+      deviceCount: remaining.length,
+    });
+  });
 
   const escapeHtml = (input: string): string =>
     input
@@ -729,7 +1581,10 @@ async function startServer() {
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
         { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun3.l.google.com:19302' },
+        { urls: 'stun:stun4.l.google.com:19302' },
         { urls: 'stun:stun.cloudflare.com:3478' },
+        { urls: 'stun:global.stun.twilio.com:3478' },
         { urls: 'stun:openrelay.metered.ca:80' },
         {
           urls: 'turn:openrelay.metered.ca:80',
@@ -760,6 +1615,141 @@ async function startServer() {
     });
   });
 
+  app.get('/api/app-version', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    const current = syncReleaseStateWithCurrentBuild(true);
+    const bundleZip = path.resolve(__dirname, 'downloads', 'looply-web-app.zip');
+    let buildTime = current.updatedAt || Date.now();
+    try {
+      if (fs.existsSync(bundleZip)) {
+        buildTime = Math.round(fs.statSync(bundleZip).mtimeMs);
+      }
+    } catch {
+      // Ignore stat error
+    }
+    res.json({
+      version: current.version,
+      previousVersion: current.previousVersion || '',
+      releaseNote: current.releaseNote || '',
+      updatedAt: current.updatedAt,
+      buildTime,
+      bundleUrl: '/api/download/web-bundle',
+      apkUrl: '/api/download/apk',
+    });
+  });
+
+  app.get('/api/app-version/status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: 'Unauthorized.' });
+      return;
+    }
+
+    const current = syncReleaseStateWithCurrentBuild(false);
+    const admin = isOwnerAdmin(verified.email);
+    let totalDeviceCount = 0;
+    let oldDeviceCount = 0;
+    if (admin) {
+      for (const subs of pushSubsByUid.values()) {
+        for (const sub of subs) {
+          totalDeviceCount += 1;
+          if ((sub.appVersion || '') !== current.version) {
+            oldDeviceCount += 1;
+          }
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      isAdmin: admin,
+      currentVersion: current.version,
+      releaseNote: current.releaseNote || '',
+      updatedAt: current.updatedAt,
+      ...(admin ? { totalDeviceCount, oldDeviceCount } : {}),
+    });
+  });
+
+  app.post('/api/app-version/remind', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ ok: false, error: 'Unauthorized.' });
+      return;
+    }
+    if (!isOwnerAdmin(verified.email)) {
+      res.status(403).json({ ok: false, error: 'Only the app owner can broadcast version reminders.' });
+      return;
+    }
+
+    const rate = checkRateLimit(`appremind:${verified.uid}`, 15, 10 * 60 * 1000);
+    if (!rate.allowed) {
+      res.status(429).json({ ok: false, error: 'Too many reminder broadcasts. Wait a moment.' });
+      return;
+    }
+
+    const body = (req.body || {}) as { releaseNote?: string; forceResend?: boolean };
+    const current = syncReleaseStateWithCurrentBuild(false);
+    const cleanNote = sanitizeSingleLine(
+      typeof body.releaseNote === 'string' ? body.releaseNote : '',
+      160
+    );
+    releaseState = {
+      ...current,
+      releaseNote: cleanNote,
+      updatedAt: Date.now(),
+    };
+    persistReleaseState();
+
+    const result = await sendUpdateRemindersToOldDevices({
+      targetVersion: releaseState.version,
+      releaseNote: cleanNote,
+      forceResend: Boolean(body.forceResend),
+    });
+
+    res.json({
+      ok: true,
+      currentVersion: releaseState.version,
+      releaseNote: cleanNote,
+      ...result,
+    });
+  });
+
+  app.get('/api/download/:pkg', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const pkg = req.params.pkg;
+    const files: Record<string, { filePath: string; downloadName: string; contentType?: string }> = {
+      apk: {
+        filePath: path.resolve(__dirname, 'downloads', 'LoopLy.apk'),
+        downloadName: 'LoopLy.apk',
+        contentType: 'application/vnd.android.package-archive',
+      },
+      'web-bundle': {
+        filePath: path.resolve(__dirname, 'downloads', 'looply-web-app.zip'),
+        downloadName: 'looply-web-app.zip',
+      },
+      'android-apk-kit': {
+        filePath: path.resolve(__dirname, 'downloads', 'looply-android-apk-kit.zip'),
+        downloadName: 'looply-android-apk-kit.zip',
+      },
+    };
+    const entry = files[pkg];
+    if (!entry || !fs.existsSync(entry.filePath)) {
+      res.status(404).json({ error: 'App download package not ready yet.' });
+      return;
+    }
+    if (entry.contentType) {
+      res.setHeader('Content-Type', entry.contentType);
+    }
+    res.download(entry.filePath, entry.downloadName);
+  });
+
+  const server = http.createServer(app);
   const distDir = path.resolve(__dirname, 'dist');
   const isAiStudioDev =
     process.env.NODE_ENV === 'development' || Boolean(process.env.NGINX_PORT);
@@ -779,16 +1769,62 @@ async function startServer() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: {
+          server,
+          path: '/__vite_hmr',
+        },
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  // 100% Free Built-In WebSocket Live Voice Relay (/ws/call) for NAT/firewall fallback
-  const server = http.createServer(app);
-  const callRelayWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
+  // 100% Free Built-In WebSocket Live Video & Voice Relay (/ws/call) + Same-Wi-Fi/Hotspot Discovery Relay (/ws/lan) + Real-Time Push Relay (/ws/push)
+  const callRelayWss = new WebSocketServer({ noServer: true, maxPayload: 160 * 1024 });
   const callRooms = new Map<string, Map<string, WebSocket>>();
+  const pushWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+
+  interface LanPeerEntry {
+    uid: string;
+    displayName: string;
+    ws: WebSocket;
+  }
+  const lanWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+  const lanRooms = new Map<string, Map<string, LanPeerEntry>>();
+
+  const broadcastLanPeers = (roomKey: string) => {
+    const room = lanRooms.get(roomKey);
+    if (!room) return;
+    const list = Array.from(room.values()).map((p) => ({
+      uid: p.uid,
+      displayName: p.displayName,
+    }));
+    const payload = JSON.stringify({ type: 'lan-peers', peers: list });
+    for (const peer of room.values()) {
+      if (peer.ws.readyState === WebSocket.OPEN) {
+        peer.ws.send(payload);
+      }
+    }
+  };
+
+  const resolveLanRoomKey = (request: http.IncomingMessage, customRoom: string): string => {
+    const cleanRoom = customRoom.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+    if (cleanRoom) {
+      return `room:${cleanRoom}`;
+    }
+    const fwd = request.headers['x-forwarded-for'];
+    const rawIp =
+      (Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : '') ||
+      request.socket.remoteAddress ||
+      'local';
+    const normIp = rawIp.trim().replace(/^::ffff:/, '');
+    const netHash = crypto.createHash('sha256').update(`looply-wifi-v1:${normIp}`).digest('hex').slice(0, 20);
+    return `net:${netHash}`;
+  };
 
   const notifyRoomPeerCount = (room: Map<string, WebSocket>) => {
     const payload = JSON.stringify({ type: 'peers', count: room.size });
@@ -807,6 +1843,219 @@ async function startServer() {
       socket.destroy();
       return;
     }
+    const wsProtocol = request.headers['sec-websocket-protocol'];
+    if (
+      !isProd &&
+      (parsedUrl.pathname === '/__vite_hmr' ||
+        wsProtocol === 'vite-hmr' ||
+        wsProtocol === 'vite-ping')
+    ) {
+      return;
+    }
+    if (parsedUrl.pathname === '/ws/lan') {
+      const uid = (parsedUrl.searchParams.get('uid') || '').trim().slice(0, 64);
+      const displayName =
+        (parsedUrl.searchParams.get('name') || 'Wi-Fi User').trim().slice(0, 48) || 'Wi-Fi User';
+      const customRoom = parsedUrl.searchParams.get('room') || '';
+      if (!uid || !/^[a-zA-Z0-9_-]{2,64}$/.test(uid)) {
+        socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const roomKey = resolveLanRoomKey(request, customRoom);
+      lanWss.handleUpgrade(request, socket, head, (ws) => {
+        let room = lanRooms.get(roomKey);
+        if (!room) {
+          room = new Map<string, LanPeerEntry>();
+          lanRooms.set(roomKey, room);
+        }
+        const prev = room.get(uid);
+        if (prev && prev.ws !== ws) {
+          try {
+            prev.ws.close(1000, 'Replaced');
+          } catch {
+            // Ignore
+          }
+        }
+        room.set(uid, { uid, displayName, ws });
+        broadcastLanPeers(roomKey);
+
+        let isAlive = true;
+        let windowStart = Date.now();
+        let msgCount = 0;
+
+        ws.on('pong', () => {
+          isAlive = true;
+        });
+
+        const heartbeat = setInterval(() => {
+          if (!isAlive) {
+            ws.terminate();
+            return;
+          }
+          isAlive = false;
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.ping();
+          }
+        }, 25_000);
+
+        ws.on('message', (data) => {
+          const now = Date.now();
+          if (now - windowStart >= 1000) {
+            windowStart = now;
+            msgCount = 0;
+          }
+          msgCount += 1;
+          if (msgCount > 40) return;
+
+          const currentRoom = lanRooms.get(roomKey);
+          if (!currentRoom) return;
+          try {
+            const parsed = JSON.parse(String(data)) as {
+              type?: string;
+              targetUid?: string;
+              displayName?: string;
+            };
+            if (parsed.type === 'rename' && typeof parsed.displayName === 'string') {
+              const entry = currentRoom.get(uid);
+              if (entry) {
+                entry.displayName = parsed.displayName.trim().slice(0, 48) || entry.displayName;
+                broadcastLanPeers(roomKey);
+              }
+              return;
+            }
+            const outPayload = JSON.stringify({
+              ...parsed,
+              senderId: uid,
+              senderName: currentRoom.get(uid)?.displayName || displayName,
+            });
+            const targetUid = typeof parsed.targetUid === 'string' ? parsed.targetUid : '';
+            for (const [peerUid, peer] of currentRoom.entries()) {
+              if (peerUid === uid) continue;
+              if (targetUid && peerUid !== targetUid) continue;
+              if (peer.ws.readyState === WebSocket.OPEN) {
+                peer.ws.send(outPayload);
+              }
+            }
+          } catch {
+            // Ignore malformed LAN WS packet
+          }
+        });
+
+        const cleanupLan = () => {
+          clearInterval(heartbeat);
+          const currentRoom = lanRooms.get(roomKey);
+          if (!currentRoom) return;
+          if (currentRoom.get(uid)?.ws === ws) {
+            currentRoom.delete(uid);
+            if (currentRoom.size === 0) {
+              lanRooms.delete(roomKey);
+            } else {
+              broadcastLanPeers(roomKey);
+            }
+          }
+        };
+
+        ws.on('close', cleanupLan);
+        ws.on('error', cleanupLan);
+      });
+      return;
+    }
+
+    if (parsedUrl.pathname === '/ws/push') {
+      pushWss.handleUpgrade(request, socket, head, (ws) => {
+        let authedUid = '';
+        let isAlive = true;
+
+        ws.on('pong', () => {
+          isAlive = true;
+        });
+
+        const heartbeat = setInterval(() => {
+          if (!isAlive) {
+            ws.terminate();
+            return;
+          }
+          isAlive = false;
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.ping();
+          }
+        }, 25_000);
+
+        const cleanupPushWs = () => {
+          clearInterval(heartbeat);
+          if (authedUid) {
+            const set = pushSocketsByUid.get(authedUid);
+            if (set) {
+              set.delete(ws);
+              if (set.size === 0) {
+                pushSocketsByUid.delete(authedUid);
+              }
+            }
+          }
+        };
+
+        ws.on('message', async (raw) => {
+          try {
+            const msg = JSON.parse(String(raw)) as {
+              type?: string;
+              idToken?: string;
+              appVersion?: string;
+            };
+            if (msg.type === 'auth' && typeof msg.idToken === 'string') {
+              const verified = await verifyFirebaseIdToken(msg.idToken.trim());
+              if (!verified) {
+                ws.close(1008, 'Unauthorized');
+                return;
+              }
+              if (authedUid && authedUid !== verified.uid) {
+                pushSocketsByUid.get(authedUid)?.delete(ws);
+              }
+              authedUid = verified.uid;
+              const cleanVer = sanitizeSingleLine(
+                typeof msg.appVersion === 'string' ? msg.appVersion : '',
+                32
+              );
+              if (cleanVer) {
+                pushSocketVersionByWs.set(ws, cleanVer);
+              }
+              let set = pushSocketsByUid.get(authedUid);
+              if (!set) {
+                set = new Set<WebSocket>();
+                pushSocketsByUid.set(authedUid, set);
+              }
+              set.add(ws);
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'authed', uid: authedUid }));
+                const current = syncReleaseStateWithCurrentBuild(false);
+                if (cleanVer && cleanVer !== current.version) {
+                  ws.send(
+                    JSON.stringify({
+                      type: 'app-update',
+                      version: current.version,
+                      releaseNote: current.releaseNote || '',
+                      updatedAt: current.updatedAt,
+                    })
+                  );
+                }
+              }
+            } else if (msg.type === 'version' && typeof msg.appVersion === 'string') {
+              const cleanVer = sanitizeSingleLine(msg.appVersion, 32);
+              if (cleanVer) {
+                pushSocketVersionByWs.set(ws, cleanVer);
+              }
+            }
+          } catch {
+            // Ignore invalid push WS frame
+          }
+        });
+
+        ws.on('close', cleanupPushWs);
+        ws.on('error', cleanupPushWs);
+      });
+      return;
+    }
+
     if (parsedUrl.pathname !== '/ws/call') {
       socket.destroy();
       return;
@@ -873,7 +2122,7 @@ async function startServer() {
           frameCount = 0;
         }
         frameCount += 1;
-        if (frameCount > 180) return;
+        if (frameCount > 260) return;
 
         const currentRoom = callRooms.get(callId);
         if (!currentRoom) return;
@@ -907,6 +2156,15 @@ async function startServer() {
   const HOST = readCliArg('--host') || '0.0.0.0';
   server.listen(PORT, HOST, () => {
     console.log(`LoopLy server listening on http://${HOST}:${PORT}`);
+    setTimeout(() => {
+      const latest = syncReleaseStateWithCurrentBuild(false);
+      persistReleaseState();
+      void sendUpdateRemindersToOldDevices({
+        targetVersion: latest.version,
+        releaseNote: latest.releaseNote,
+        forceResend: false,
+      });
+    }, 1500);
   });
 }
 

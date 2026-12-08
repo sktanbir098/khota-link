@@ -175,20 +175,20 @@ export const CameraCaptureModal: React.FC<Props> = ({
         exit={{ opacity: 0, scale: 0.96, y: 12 }}
         transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-slate-950 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl flex flex-col"
+        className="w-full max-w-md bg-[#0f131c] border border-white/[0.1] rounded-3xl overflow-hidden shadow-2xl flex flex-col"
       >
-        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2 text-white">
+        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2 text-white">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-blue-600/20 text-blue-400 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
               <Camera className="w-4 h-4" />
             </div>
-            <span className="text-sm font-bold truncate">{t(lang, 'cameraTitle')}</span>
+            <span className="font-display text-sm font-bold truncate">{t(lang, 'cameraTitle')}</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close camera"
-            className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+            className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-400 hover:bg-white/[0.08] hover:text-white transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -203,14 +203,14 @@ export const CameraCaptureModal: React.FC<Props> = ({
             />
           ) : cameraError ? (
             <div className="p-6 text-center space-y-3 max-w-xs">
-              <div className="w-12 h-12 rounded-2xl bg-red-500/15 text-red-400 flex items-center justify-center mx-auto">
+              <div className="w-12 h-12 rounded-2xl bg-rose-500/15 text-rose-400 flex items-center justify-center mx-auto">
                 <VideoOff className="w-6 h-6" />
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">{cameraError}</p>
               <button
                 type="button"
                 onClick={() => void startCamera(facingMode)}
-                className="min-h-[38px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                className="min-h-[38px] px-4 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>{t(lang, 'retryLabel')}</span>
@@ -236,14 +236,14 @@ export const CameraCaptureModal: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="p-4 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-3">
+        <div className="p-4 bg-[#0b0e15] border-t border-white/[0.08] flex items-center justify-between gap-3">
           {capturedUrl ? (
             <>
               <button
                 type="button"
                 disabled={submitting}
                 onClick={handleRetake}
-                className="min-h-[44px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[44px] px-4 rounded-xl bg-[#181e2c] border border-white/[0.08] hover:bg-[#20283a] text-slate-200 text-xs font-semibold flex items-center gap-1.5"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>{t(lang, 'retakePhotoBtn')}</span>
@@ -252,7 +252,7 @@ export const CameraCaptureModal: React.FC<Props> = ({
                 type="button"
                 disabled={submitting}
                 onClick={() => void handleConfirm()}
-                className="flex-1 min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2"
+                className="flex-1 min-h-[44px] px-4 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-sm font-semibold flex items-center justify-center gap-2"
               >
                 {mode === 'chat' ? <Send className="w-4 h-4" /> : <Check className="w-4 h-4" />}
                 <span>
@@ -269,7 +269,7 @@ export const CameraCaptureModal: React.FC<Props> = ({
                 }
                 aria-label={t(lang, 'flipCameraBtn')}
                 title={t(lang, 'flipCameraBtn')}
-                className="min-h-[44px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
+                className="min-h-[44px] px-3.5 rounded-xl bg-[#181e2c] border border-white/[0.08] hover:bg-[#20283a] text-slate-200 text-xs font-semibold flex items-center gap-1.5"
               >
                 <RefreshCw className="w-4 h-4" />
                 <span className="hidden xs:inline">{t(lang, 'flipCameraBtn')}</span>
@@ -279,7 +279,7 @@ export const CameraCaptureModal: React.FC<Props> = ({
                 disabled={Boolean(cameraError) || starting}
                 onClick={handleCapture}
                 aria-label={t(lang, 'capturePhotoBtn')}
-                className="min-h-[48px] flex-1 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20"
+                className="min-h-[48px] flex-1 px-5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 text-[var(--looply-accent-fg)] text-sm font-semibold flex items-center justify-center gap-2 shadow-lg"
               >
                 <Camera className="w-4 h-4" />
                 <span>{t(lang, 'capturePhotoBtn')}</span>

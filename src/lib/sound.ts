@@ -439,13 +439,28 @@ export async function playCallHangupTone(): Promise<void> {
 
 export async function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+  if ((window as unknown as { LoopLyAndroid?: unknown }).LoopLyAndroid) {
+    return null;
+  }
+  const swUrl = import.meta.env.DEV ? '/dev-sw.js?dev-sw' : '/sw.js';
+  const swOpts: RegistrationOptions = import.meta.env.DEV ? { type: 'module' } : {};
   try {
-    const existing = await navigator.serviceWorker.getRegistration();
-    if (existing) {
-      swRegistration = existing;
-      return existing;
+    let reg = await navigator.serviceWorker.getRegistration();
+    const currentScript =
+      reg?.active?.scriptURL || reg?.installing?.scriptURL || reg?.waiting?.scriptURL || '';
+    const matchesExpected = currentScript.includes(import.meta.env.DEV ? 'dev-sw.js' : '/sw.js');
+    if (!reg || !matchesExpected) {
+      reg = await navigator.serviceWorker.register(swUrl, swOpts);
+    } else {
+      void reg.update().catch(() => {});
     }
-    swRegistration = await navigator.serviceWorker.register('/sw.js');
+    const readyReg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<ServiceWorkerRegistration | undefined>((resolve) =>
+        window.setTimeout(() => resolve(reg), 4000)
+      ),
+    ]).catch(() => reg);
+    swRegistration = readyReg || reg;
     return swRegistration;
   } catch {
     try {
@@ -475,29 +490,124 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
   }
 }
 
+const BASE_DOC_TITLE =
+  typeof document !== 'undefined' && document.title
+    ? document.title
+    : 'LoopLy — Chat via Gmail, Code & Bluetooth';
+
+export function updateAppBadge(unreadCount: number): void {
+  if (typeof document !== 'undefined') {
+    document.title = unreadCount > 0 ? `(${unreadCount}) ${BASE_DOC_TITLE}` : BASE_DOC_TITLE;
+  }
+  if (typeof navigator === 'undefined') return;
+  const nav = navigator as Navigator & {
+    setAppBadge?: (contents?: number) => Promise<void>;
+    clearAppBadge?: () => Promise<void>;
+  };
+  try {
+    if (unreadCount > 0 && typeof nav.setAppBadge === 'function') {
+      void nav.setAppBadge(unreadCount).catch(() => {});
+    } else if (unreadCount <= 0 && typeof nav.clearAppBadge === 'function') {
+      void nav.clearAppBadge().catch(() => {});
+    }
+  } catch {
+    // App Badging API unsupported in this browser
+  }
+}
+
+const recentClientNotifDedupe = new Map<string, number>();
+
+export function markNotificationIdHandled(dedupeKey: string): boolean {
+  if (!dedupeKey) return false;
+  const now = Date.now();
+  for (const [k, ts] of recentClientNotifDedupe.entries()) {
+    if (now - ts > 5 * 60 * 1000) {
+      recentClientNotifDedupe.delete(k);
+    }
+  }
+  if (recentClientNotifDedupe.has(dedupeKey)) {
+    return true;
+  }
+  recentClientNotifDedupe.set(dedupeKey, now);
+  return false;
+}
+
 export async function showBackgroundNotification(params: {
   title: string;
   body: string;
   chatId: string;
+  messageId?: string;
+  dedupeKey?: string;
+  senderName?: string;
+  icon?: string;
+  isCall?: boolean;
 }): Promise<void> {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (typeof window === 'undefined') return;
+  const key =
+    (params.dedupeKey || '').trim() ||
+    (params.messageId ? `msg:${params.messageId}` : '');
+  if (key && markNotificationIdHandled(key)) {
+    return;
+  }
+  const androidBridge = (
+    window as unknown as {
+      LoopLyAndroid?: {
+        showNotification?: (title: string, body: string, chatId: string, senderName?: string) => void;
+      };
+    }
+  ).LoopLyAndroid;
+  if (androidBridge && typeof androidBridge.showNotification === 'function') {
+    try {
+      androidBridge.showNotification(
+        params.title,
+        params.body,
+        params.chatId || '',
+        params.senderName || params.title
+      );
+      return;
+    } catch {
+      // Fall through to web Notification API
+    }
+  }
+  if (!('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
 
-  const options: NotificationOptions & { renotify?: boolean; vibrate?: number[] } = {
+  const iconUrl =
+    params.icon && /^https?:\/\//i.test(params.icon) ? params.icon : '/pwa-192x192.png';
+
+  const options: NotificationOptions & {
+    renotify?: boolean;
+    vibrate?: number[];
+    timestamp?: number;
+  } = {
     body: params.body,
-    tag: `looply-${params.chatId}`,
+    icon: iconUrl,
+    badge: '/pwa-192x192.png',
+    tag: params.isCall
+      ? `looply-call-${params.chatId || 'ring'}`
+      : params.messageId
+      ? `looply-msg-${params.messageId}`
+      : `looply-chat-${params.chatId || 'general'}`,
     renotify: true,
+    requireInteraction: Boolean(params.isCall),
     silent: false,
-    vibrate: [120, 60, 120],
-    data: { chatId: params.chatId },
+    vibrate: params.isCall ? [300, 120, 300, 120, 300] : [130, 65, 130],
+    timestamp: Date.now(),
+    data: {
+      chatId: params.chatId,
+      messageId: params.messageId || '',
+      isCall: Boolean(params.isCall),
+      senderName: params.senderName || params.title,
+    },
   };
 
   try {
     if (!swRegistration && 'serviceWorker' in navigator) {
-      swRegistration = await navigator.serviceWorker.ready;
+      const existing = await navigator.serviceWorker.getRegistration();
+      swRegistration = existing || (await navigator.serviceWorker.ready);
     }
     if (swRegistration && typeof swRegistration.showNotification === 'function') {
-      await swRegistration.showNotification(params.title, options);
+      await sw.showNotificationSafe(swRegistration, params.title, options);
       return;
     }
   } catch {
@@ -507,14 +617,30 @@ export async function showBackgroundNotification(params: {
   try {
     const n = new Notification(params.title, {
       body: params.body,
-      tag: `looply-${params.chatId}`,
+      icon: iconUrl,
+      tag: options.tag,
       silent: false,
     });
     n.onclick = () => {
       window.focus();
+      if (params.chatId) {
+        window.dispatchEvent(new CustomEvent('looply:open-chat', { detail: { chatId: params.chatId } }));
+      }
       n.close();
     };
   } catch {
     // Some mobile browsers require ServiceWorkerRegistration.showNotification
   }
 }
+
+const sw = {
+  async showNotificationSafe(
+    reg: ServiceWorkerRegistration,
+    title: string,
+    options: NotificationOptions
+  ): Promise<void> {
+    await reg.showNotification(title, options);
+  },
+};
+
+

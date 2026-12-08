@@ -35,6 +35,10 @@ export const LIMITS = {
   SEARCH_PREFIX_MAX: 24,
   SEARCH_TERMS_MAX: 8,
   SEARCH_BUCKET_LIMIT: 25,
+  FCM_TOKEN_MAX: 4096,
+  DEVICE_ID_MAX: 64,
+  APP_VERSION_MAX: 48,
+  MUTED_CHATS_MAX: 100,
 } as const;
 
 export const CURRENT_POLICY_VERSION = '2026.1';
@@ -177,6 +181,19 @@ export interface UserPrivateInfo {
   updatedAt: Timestamp | null;
 }
 
+export interface FcmDeviceToken {
+  id: string;
+  uid: string;
+  token: string;
+  deviceId: string;
+  platform: string;
+  enabled: boolean;
+  mutedChatIds: string[];
+  appVersion: string;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
 export type ReportReason = 'spam' | 'harassment' | 'impersonation' | 'scam' | 'inappropriate' | 'other';
 
 export interface UserReport {
@@ -296,7 +313,7 @@ export interface LocalDirectMessage {
   sender: 'me' | 'peer' | 'system';
   senderName: string;
   text: string;
-  transport: 'bluetooth' | 'webrtc' | 'nearby';
+  transport: 'wifi' | 'bluetooth' | 'webrtc' | 'nearby';
   timestamp: number;
   attachmentType?: AttachmentType;
   attachmentName?: string;

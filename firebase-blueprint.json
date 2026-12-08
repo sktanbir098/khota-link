@@ -888,6 +888,51 @@
       },
       "required": ["uid", "email", "updatedAt"]
     },
+    "ChatPushToken": {
+      "title": "ChatPushToken",
+      "description": "Web Push (VAPID) subscription for a chat participant device, strictly readable only by co-participants of that chat room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 800,
+          "pattern": "^https://.*"
+        },
+        "p256dh": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 300
+        },
+        "auth": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 200
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "endpoint", "p256dh", "auth", "platform", "updatedAt"]
+    },
     "UserReport": {
       "title": "UserReport",
       "description": "Immutable safety & abuse report submitted by a verified user against another account.",
@@ -933,6 +978,61 @@
         }
       },
       "required": ["id", "reporterUid", "reportedUid", "chatId", "reason", "details", "status", "createdAt"]
+    },
+    "FcmDeviceToken": {
+      "title": "FcmDeviceToken",
+      "description": "Owner-only Firebase Cloud Messaging (FCM) device registration token and notification preference metadata for reliable background and offline push delivery.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "token": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 4096
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "mutedChatIds": {
+          "type": "array",
+          "description": "Chat room IDs muted by this user/device so Cloud Functions suppress push alerts for muted chats (max 100)."
+        },
+        "appVersion": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "token", "deviceId", "platform", "enabled", "mutedChatIds", "appVersion", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -943,6 +1043,10 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Owner-only PII document storing email and phone number."
+    },
+    "/users/{userId}/fcm_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/FcmDeviceToken" },
+      "description": "Owner-only FCM device registration tokens supporting multi-device push, token refresh, and Cloud Functions server dispatch."
     },
     "/email_directory/{emailHash}": {
       "schema": { "$ref": "#/entities/DirectoryEntry" },
@@ -979,6 +1083,10 @@
     "/chats/{chatId}/participant_emails/{userId}": {
       "schema": { "$ref": "#/entities/ParticipantEmail" },
       "description": "Verified participant Gmail address scoped strictly to co-participants of that chat room."
+    },
+    "/chats/{chatId}/push_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/ChatPushToken" },
+      "description": "Web Push (VAPID) device subscriptions scoped strictly to co-participants of that chat room."
     },
     "/chat_invites/{inviteCode}": {
       "schema": { "$ref": "#/entities/ChatInvite" },

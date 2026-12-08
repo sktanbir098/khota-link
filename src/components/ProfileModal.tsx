@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -8,6 +9,7 @@ import {
   Camera,
   Check,
   CheckCheck,
+  ChevronRight,
   Clock,
   Copy,
   CornerDownLeft,
@@ -19,6 +21,7 @@ import {
   FileCheck2,
   Globe,
   HardDrive,
+  ImagePlus,
   KeyRound,
   Loader2,
   Lock,
@@ -28,18 +31,22 @@ import {
   MessageSquare,
   Mic,
   Moon,
+  Package,
   Palette,
   Phone,
   PhoneIncoming,
   PhoneMissed,
   PhoneOutgoing,
+  RefreshCw,
   Scale,
   Search,
+  Send,
   Settings,
   Share2,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Sun,
   Trash2,
   Upload,
@@ -57,6 +64,14 @@ import {
   DEFAULT_ACCENT_THEME,
 } from '../lib/accentTheme';
 import {
+  CHAT_WALLPAPER_PRESETS,
+  ChatWallpaperConfig,
+  DEFAULT_CHAT_WALLPAPER,
+  prepareWallpaperImage,
+  saveWallpaperImageDataUrl,
+  WallpaperDimStrength,
+} from '../lib/chatWallpaper';
+import {
   AppLockConfig,
   AutoLockDelayMinutes,
   disableAppLockPin,
@@ -72,8 +87,10 @@ import {
   formatCallTimeRange,
 } from '../lib/callLog';
 import { formatFriendlyError, updateUserSettings } from '../lib/chatService';
+import { buildIsolatedTabUrl } from '../lib/firebase';
 import { t } from '../lib/i18n';
 import { getPublicAppOrigin } from '../lib/shareLink';
+import { getLoopLyBridge, getNativeOtaInfo, isNativeApkRuntime } from '../lib/wifiLan';
 import {
   AppLanguage,
   AppTheme,
@@ -85,11 +102,22 @@ import {
   UserPublicProfile,
   WORLD_LANGUAGES,
 } from '../types/chat';
+import { usePWAInstall } from '../hooks/usePWA';
+import {
+  AppUpdateInfo,
+  fetchAppVersionAdminStatus,
+  getRunningAppVersion,
+  getSavedAppVersion,
+  performInAppVersionSync,
+  sendOldVersionUpdateReminder,
+  VersionSyncProgress,
+} from '../lib/versionSync';
 import { AvatarCropModal } from './AvatarCropModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { PolicyTab } from './LegalPolicyModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UserAvatar } from './UserAvatar';
+import { VersionSyncOverlay } from './VersionSyncOverlay';
 
 interface Props {
   isOpen: boolean;
@@ -97,8 +125,11 @@ interface Props {
   lang: AppLanguage;
   themeMode: AppTheme;
   accentTheme?: AccentThemeConfig;
+  chatWallpaper?: ChatWallpaperConfig;
   soundOn: boolean;
   notifPermission: NotificationPermission | 'unsupported';
+  pushRegistered?: boolean;
+  isAppInstalled?: boolean;
   enterToSend: boolean;
   publicProfile: UserPublicProfile;
   privateInfo: UserPrivateInfo;
@@ -120,9 +151,12 @@ interface Props {
   }) => void;
   onChangeTheme: (mode: AppTheme) => void;
   onChangeAccentTheme?: (next: AccentThemeConfig) => void;
+  onChangeChatWallpaper?: (next: ChatWallpaperConfig) => void;
   onChangeLanguage?: (lang: AppLanguage) => void;
   onToggleSound: () => void;
   onRequestBgNotifications: () => void;
+  onRepairPushSync?: () => Promise<void> | void;
+  onTestClosedAppPush?: () => Promise<void> | void;
   onToggleEnterToSend: (val: boolean) => void;
   onUnblockUser: (targetUid: string) => Promise<void>;
   onOpenLegalModal: (tab: PolicyTab) => void;
@@ -131,6 +165,10 @@ interface Props {
   onExportData: () => void;
   onLockAppNow: () => void;
   onAppLockChanged: () => void;
+  isTabIsolated?: boolean;
+  firebaseUser?: FirebaseUser | null;
+  pendingAppUpdate?: AppUpdateInfo | null;
+  onSwitchAccount?: () => void;
   onSignOut: () => void;
   onDeleteAccount: () => Promise<void>;
 }
@@ -176,14 +214,14 @@ const AnimatedSwitch: React.FC<AnimatedSwitchProps> = ({ checked, onToggle, labe
     aria-label={label}
     onClick={onToggle}
     className={`relative w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-      checked ? 'bg-[var(--looply-accent)]' : 'bg-slate-300 dark:bg-[#2b2c33]'
+      checked ? 'bg-[var(--looply-accent)]' : 'bg-slate-300 dark:bg-[#1e2638]'
     }`}
   >
     <motion.span
       layout
       transition={{ type: 'spring', stiffness: 500, damping: 32 }}
       className={`block w-5 h-5 rounded-full shadow-sm ${
-        checked ? 'ml-auto bg-[var(--looply-accent-fg)]' : 'mr-auto bg-white dark:bg-[#a6a4ad]'
+        checked ? 'ml-auto bg-[var(--looply-accent-fg)]' : 'mr-auto bg-white dark:bg-slate-400'
       }`}
     />
   </button>
@@ -195,8 +233,11 @@ export const ProfileModal: React.FC<Props> = ({
   lang,
   themeMode,
   accentTheme = DEFAULT_ACCENT_THEME,
+  chatWallpaper = DEFAULT_CHAT_WALLPAPER,
   soundOn,
   notifPermission,
+  pushRegistered = false,
+  isAppInstalled: isAppInstalledProp,
   enterToSend,
   publicProfile,
   privateInfo,
@@ -208,9 +249,12 @@ export const ProfileModal: React.FC<Props> = ({
   onUpdated,
   onChangeTheme,
   onChangeAccentTheme,
+  onChangeChatWallpaper,
   onChangeLanguage,
   onToggleSound,
   onRequestBgNotifications,
+  onRepairPushSync,
+  onTestClosedAppPush,
   onToggleEnterToSend,
   onUnblockUser,
   onOpenLegalModal,
@@ -219,10 +263,17 @@ export const ProfileModal: React.FC<Props> = ({
   onExportData,
   onLockAppNow,
   onAppLockChanged,
+  isTabIsolated = false,
+  firebaseUser = null,
+  pendingAppUpdate = null,
+  onSwitchAccount,
   onSignOut,
   onDeleteAccount,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'settings' | 'account'>(initialTab);
+  const [settingsSection, setSettingsSection] = useState<
+    'menu' | 'theme' | 'privacy' | 'install' | 'notifications' | 'calls'
+  >('menu');
   const [displayName, setDisplayName] = useState(publicProfile.displayName);
   const [bio, setBio] = useState(
     publicProfile.bio && publicProfile.bio !== 'Available on KothaLink'
@@ -234,6 +285,9 @@ export const ProfileModal: React.FC<Props> = ({
   const [avatarCameraOpen, setAvatarCameraOpen] = useState(false);
   const [pendingCropBlob, setPendingCropBlob] = useState<Blob | null>(null);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
+  const wallpaperFileInputRef = useRef<HTMLInputElement>(null);
+  const [wallpaperBusy, setWallpaperBusy] = useState(false);
+  const [wallpaperError, setWallpaperError] = useState('');
 
   const [selectedLang, setSelectedLang] = useState<AppLanguage>(lang);
   const [worldLangOpen, setWorldLangOpen] = useState(false);
@@ -285,6 +339,122 @@ export const ProfileModal: React.FC<Props> = ({
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [error, setError] = useState('');
 
+  const isApkEnv = isNativeApkRuntime();
+  const { isInstalled: pwaInstalled } = usePWAInstall();
+  const isInstalledApp = Boolean(isAppInstalledProp || pwaInstalled || isApkEnv);
+
+  useEffect(() => {
+    if (isInstalledApp && settingsSection === 'install') {
+      setSettingsSection('menu');
+    }
+  }, [isInstalledApp, settingsSection]);
+  const [otaUrl, setOtaUrl] = useState(() => {
+    const info = getNativeOtaInfo();
+    return info?.syncUrl || getPublicAppOrigin();
+  });
+  const [otaLiveMode, setOtaLiveMode] = useState(() => Boolean(getNativeOtaInfo()?.liveMode));
+  const [otaVersion, setOtaVersion] = useState(() => getNativeOtaInfo()?.version || '');
+  const [otaSyncBusy, setOtaSyncBusy] = useState(false);
+  const [otaStatusMsg, setOtaStatusMsg] = useState('');
+  const [versionSyncOpen, setVersionSyncOpen] = useState(false);
+  const [versionSyncProgress, setVersionSyncProgress] = useState<VersionSyncProgress>({
+    phase: 'checking',
+    percent: 18,
+  });
+  const [savedAppVersion, setSavedAppVersion] = useState(
+    () => getRunningAppVersion() || getSavedAppVersion()
+  );
+  const [adminStatus, setAdminStatus] = useState<{
+    isAdmin: boolean;
+    currentVersion: string;
+    releaseNote: string;
+    totalDeviceCount?: number;
+    oldDeviceCount?: number;
+  } | null>(null);
+  const [reminderNoteDraft, setReminderNoteDraft] = useState('');
+  const [sendingReminder, setSendingReminder] = useState(false);
+  const [reminderFeedback, setReminderFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const handleStartNewVersionSync = useCallback(async (forceRefresh = false) => {
+    setVersionSyncOpen(true);
+    setVersionSyncProgress({ phase: 'checking', percent: 18 });
+    await performInAppVersionSync((p) => {
+      setVersionSyncProgress(p);
+    }, forceRefresh);
+    setSavedAppVersion(getRunningAppVersion() || getSavedAppVersion());
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'settings' || !firebaseUser) return;
+    let cancelled = false;
+    void fetchAppVersionAdminStatus(firebaseUser).then((status) => {
+      if (cancelled) return;
+      setAdminStatus(status);
+      if (status?.releaseNote) {
+        setReminderNoteDraft((prev) => prev || status.releaseNote);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeTab, firebaseUser]);
+
+  const handleSendOldVersionReminder = useCallback(async () => {
+    if (!firebaseUser || sendingReminder) return;
+    setSendingReminder(true);
+    setReminderFeedback(null);
+    try {
+      const res = await sendOldVersionUpdateReminder(firebaseUser, {
+        releaseNote: reminderNoteDraft.trim(),
+        forceResend: true,
+      });
+      if (!res.ok) {
+        setReminderFeedback({
+          type: 'err',
+          text: res.error || 'Failed to send update reminder.',
+        });
+        return;
+      }
+      const reached = res.remindedPushCount + res.notifiedWsCount;
+      setReminderFeedback({
+        type: 'ok',
+        text: `${t(lang, 'updateReminderSentSuccess')} (${reached}/${res.oldDeviceCount || reached})`,
+      });
+      const fresh = await fetchAppVersionAdminStatus(firebaseUser);
+      if (fresh) setAdminStatus(fresh);
+    } finally {
+      setSendingReminder(false);
+    }
+  }, [firebaseUser, lang, reminderNoteDraft, sendingReminder]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const info = getNativeOtaInfo();
+    if (info) {
+      if (info.syncUrl) setOtaUrl(info.syncUrl);
+      setOtaLiveMode(Boolean(info.liveMode));
+      setOtaVersion(info.version || '');
+    }
+    const onOtaEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        status?: string;
+        message?: string;
+        version?: string;
+        liveMode?: boolean;
+      }>).detail;
+      if (!detail) return;
+      if (detail.version) setOtaVersion(detail.version);
+      if (typeof detail.liveMode === 'boolean') setOtaLiveMode(detail.liveMode);
+      if (detail.message) setOtaStatusMsg(detail.message);
+      setOtaSyncBusy(detail.status === 'checking' || detail.status === 'downloading');
+    };
+    window.addEventListener('looply:ota-status', onOtaEvent);
+    return () => window.removeEventListener('looply:ota-status', onOtaEvent);
+  }, [isOpen]);
+
   const refreshDevicePermissionsAndStorage = useCallback(async () => {
     if (typeof navigator === 'undefined') return;
     if (navigator.permissions?.query) {
@@ -320,6 +490,7 @@ export const ProfileModal: React.FC<Props> = ({
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab);
+      setSettingsSection('menu');
       setDisplayName(publicProfile.displayName);
       setBio(
         publicProfile.bio && publicProfile.bio !== 'Available on KothaLink'
@@ -630,7 +801,7 @@ export const ProfileModal: React.FC<Props> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 transition-opacity duration-150"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/65 backdrop-blur-xs transition-opacity duration-150"
     >
       <motion.div
         initial={{ opacity: 0, scale: 0.97, y: 18 }}
@@ -638,23 +809,23 @@ export const ProfileModal: React.FC<Props> = ({
         exit={{ opacity: 0, scale: 0.97, y: 14 }}
         transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-white/95 dark:bg-[#15161b]/95 backdrop-blur-2xl border border-slate-200 dark:border-[#2b2c33] rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl max-h-[90dvh] sm:max-h-[85dvh] flex flex-col mobile-sheet-safe"
+        className="w-full max-w-md glass-panel rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl shadow-slate-900/20 dark:shadow-black/65 max-h-[90dvh] sm:max-h-[85dvh] flex flex-col mobile-sheet-safe"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
-          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-[#3a3a42]" />
+          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
         </div>
         {/* Header with Top-Left Back Button */}
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 dark:border-[#24252c] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={onClose}
               aria-label={t(lang, 'backBtn')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#23242b] border border-transparent dark:border-white/5 hover:bg-slate-200 dark:hover:bg-[#2d2e36] text-slate-700 dark:text-[#f4f2f0] shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08] hover:bg-slate-200/80 dark:hover:bg-[#1f2738] text-slate-700 dark:text-slate-100 shrink-0 transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
               {t(lang, 'profileSettings')}
             </h2>
           </div>
@@ -662,7 +833,7 @@ export const ProfileModal: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-[#a6a4ad] hover:bg-slate-100 dark:hover:bg-[#23242b] shrink-0"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -670,7 +841,7 @@ export const ProfileModal: React.FC<Props> = ({
 
         {/* Animated 3-Tab Switcher */}
         <div className="px-4 sm:px-6 pt-3 sm:pt-4 shrink-0">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0e0f13] border border-slate-200 dark:border-[#24252c]">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -678,18 +849,23 @@ export const ProfileModal: React.FC<Props> = ({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    if (tab.id === 'settings') {
+                      setSettingsSection('menu');
+                    }
+                  }}
                   className={`relative min-h-[38px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap z-10 ${
                     active
-                      ? 'text-[#365314] dark:text-[#d2f885]'
-                      : 'text-slate-600 dark:text-[#96949c] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                      ? 'text-[var(--looply-accent-text)]'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
                   {active && (
                     <motion.span
                       layoutId="profileModalTabIndicator"
                       transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                      className="absolute inset-0 rounded-lg bg-white dark:bg-[#30332a] shadow-sm -z-10"
+                      className="absolute inset-0 rounded-lg bg-white dark:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08] shadow-sm -z-10"
                     />
                   )}
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -713,7 +889,7 @@ export const ProfileModal: React.FC<Props> = ({
                   className="space-y-4"
                 >
                   {/* Editable Profile Avatar & Bio Card */}
-                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3.5">
+                  <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3.5">
                     <div className="flex items-center gap-3.5">
                       <div className="relative shrink-0">
                         {photoUrl && onPreviewPhoto ? (
@@ -734,9 +910,9 @@ export const ProfileModal: React.FC<Props> = ({
                               photoUrl={photoUrl}
                               size="xl"
                               isOnline={showOnlineStatusBool}
-                              ringColorClass="ring-white dark:ring-[#1b1c22]"
+                              ringColorClass="ring-white dark:ring-[#141924]"
                             />
-                            <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#23242b] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-[#f4f2f0] shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
+                            <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#181e2c] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-100 shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
                               <Maximize2 className="w-3 h-3" />
                             </span>
                           </button>
@@ -746,7 +922,7 @@ export const ProfileModal: React.FC<Props> = ({
                             photoUrl={photoUrl}
                             size="xl"
                             isOnline={showOnlineStatusBool}
-                            ringColorClass="ring-white dark:ring-[#1b1c22]"
+                            ringColorClass="ring-white dark:ring-[#141924]"
                           />
                         )}
                         {photoBusy && (
@@ -756,10 +932,10 @@ export const ProfileModal: React.FC<Props> = ({
                         )}
                       </div>
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-sm font-bold text-slate-900 dark:text-[#f4f2f0] truncate">
+                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                           {displayName.trim() || publicProfile.displayName}
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-[#a6a4ad] truncate">
+                        <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {showGmail ? privateInfo.email : t(lang, 'gmailHiddenLabel')}
                         </div>
                         <div className="text-xs text-[var(--looply-accent-text)] truncate font-medium">
@@ -788,7 +964,7 @@ export const ProfileModal: React.FC<Props> = ({
                         type="button"
                         disabled={photoBusy}
                         onClick={() => avatarFileInputRef.current?.click()}
-                        className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         <span>{t(lang, 'uploadPhotoFileBtn')}</span>
@@ -797,7 +973,7 @@ export const ProfileModal: React.FC<Props> = ({
                         type="button"
                         disabled={photoBusy}
                         onClick={() => setAvatarCameraOpen(true)}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#23242b] border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#2d2e36] text-slate-800 dark:text-[#f4f2f0] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#181e2c] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#1f2738] text-slate-800 dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <Camera className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                         <span>{t(lang, 'takePhotoNow')}</span>
@@ -808,7 +984,7 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={photoBusy}
                             onClick={() => void handleOpenCropCurrentPhoto()}
-                            className="min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-[#23242b] border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#2d2e36] text-slate-800 dark:text-[#f4f2f0] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                            className="min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-[#181e2c] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#1f2738] text-slate-800 dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
                           >
                             <Crop className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                             <span>{t(lang, 'cropExistingPhotoBtn')}</span>
@@ -817,7 +993,7 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={photoBusy}
                             onClick={() => void handleRemovePhoto()}
-                            className="min-h-[36px] px-2.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                            className="min-h-[36px] px-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 text-rose-600 dark:text-rose-400 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>{t(lang, 'resetPhotoBtn')}</span>
@@ -829,7 +1005,7 @@ export const ProfileModal: React.FC<Props> = ({
 
                   {/* Display Name */}
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-slate-600 dark:text-[#a6a4ad]">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                       {t(lang, 'displayNameLabel')}
                     </label>
                     <input
@@ -838,17 +1014,17 @@ export const ProfileModal: React.FC<Props> = ({
                       maxLength={80}
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2b2c33] text-sm text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#4d7c0f] dark:focus:ring-[#d2f885]/50"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                     />
                   </div>
 
                   {/* Bio / About with Quick Presets */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
-                      <label className="block text-xs font-medium text-slate-600 dark:text-[#a6a4ad]">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                         {t(lang, 'bioLabel')}
                       </label>
-                      <span className="text-[11px] text-slate-400 dark:text-[#777780] font-mono-tabular">
+                      <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono-tabular">
                         {bio.length}/160
                       </span>
                     </div>
@@ -858,13 +1034,13 @@ export const ProfileModal: React.FC<Props> = ({
                       value={bio}
                       onChange={(e) => setBio(e.target.value)}
                       placeholder={t(lang, 'bioPlaceholder')}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2b2c33] text-sm text-slate-900 dark:text-[#f4f2f0] resize-none focus:outline-none focus:ring-2 focus:ring-[#4d7c0f] dark:focus:ring-[#d2f885]/50"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-sm text-slate-900 dark:text-slate-100 resize-none focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                     />
                     <div className="space-y-1">
-                      <span className="block text-[11px] font-medium text-slate-500 dark:text-[#a6a4ad]">
+                      <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         {t(lang, 'bioPresetsLabel')}:
                       </span>
-                      <div className="p-1.5 rounded-xl bg-slate-100 dark:bg-[#0e0f13] border border-slate-200 dark:border-[#24252c] flex flex-wrap gap-1.5">
+                      <div className="p-1.5 rounded-xl bg-slate-100 dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] flex flex-wrap gap-1.5">
                         {bioPresets.map((preset) => {
                           const isActive = bio === preset;
                           return (
@@ -878,15 +1054,15 @@ export const ProfileModal: React.FC<Props> = ({
                               aria-pressed={isActive}
                               className={`relative z-10 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
                                 isActive
-                                  ? 'text-white dark:text-[#1d2814]'
-                                  : 'bg-white/80 dark:bg-[#1b1c22] text-slate-700 dark:text-[#a6a4ad] border border-slate-200/80 dark:border-[#2b2c33] hover:border-[#4d7c0f] dark:hover:border-[#d2f885]/40'
+                                  ? 'text-[var(--looply-accent-fg)]'
+                                  : 'bg-white/85 dark:bg-[#141924] text-slate-700 dark:text-slate-400 border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)]'
                               }`}
                             >
                               {isActive && (
                                 <motion.span
                                   layoutId="profileBioPresetToggle"
                                   transition={{ type: 'spring', stiffness: 460, damping: 30, mass: 0.75 }}
-                                  className="absolute inset-0 rounded-lg bg-[#3f6212] dark:bg-[#d2f885] shadow-sm -z-10"
+                                  className="absolute inset-0 rounded-lg bg-[var(--looply-accent)] shadow-sm -z-10"
                                 />
                               )}
                               <motion.span
@@ -906,14 +1082,14 @@ export const ProfileModal: React.FC<Props> = ({
                   </div>
 
                   {/* Invite Friends Card */}
-                  <div className="p-3.5 rounded-2xl bg-lime-50/70 dark:bg-[#23261d]/75 border border-lime-200 dark:border-[#3c422c] space-y-2.5">
+                  <div className="p-3.5 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] space-y-2.5">
                     <div className="flex items-start gap-2.5">
-                      <UserPlus className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] mt-0.5 shrink-0" />
+                      <UserPlus className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0]">
+                        <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
                           {t(lang, 'inviteFriendsSection')}
                         </div>
-                        <p className="text-[11px] text-slate-600 dark:text-[#a6a4ad]">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400">
                           {t(lang, 'inviteFriendsHint')}
                         </p>
                       </div>
@@ -922,21 +1098,21 @@ export const ProfileModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => void handleCopyInviteLink()}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2f3038] text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] inline-flex items-center gap-1.5"
+                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
                       >
                         {copiedInviteLink ? (
                           <Check className="w-3.5 h-3.5 text-emerald-500" />
                         ) : (
-                          <Copy className="w-3.5 h-3.5 text-[#4d7c0f] dark:text-[#d2f885]" />
+                          <Copy className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                         )}
                         <span>{copiedInviteLink ? t(lang, 'copied') : t(lang, 'copyAppLinkBtn')}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleShareInviteLink()}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2f3038] text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] inline-flex items-center gap-1.5"
+                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
                       >
-                        <Share2 className="w-3.5 h-3.5 text-[#4d7c0f] dark:text-[#d2f885]" />
+                        <Share2 className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                         <span>{t(lang, 'shareAppLink')}</span>
                       </button>
                       {onOpenInviteModal && (
@@ -946,7 +1122,7 @@ export const ProfileModal: React.FC<Props> = ({
                             onClose();
                             onOpenInviteModal();
                           }}
-                          className="min-h-[36px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold inline-flex items-center gap-1.5"
+                          className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs"
                         >
                           <UserPlus className="w-3.5 h-3.5" />
                           <span>{t(lang, 'openInviteModalBtn')}</span>
@@ -959,17 +1135,396 @@ export const ProfileModal: React.FC<Props> = ({
 
               {activeTab === 'settings' && (
                 <motion.div
-                  key="tab-settings"
+                  key={`tab-settings-${settingsSection}`}
                   initial={{ opacity: 0, x: 8 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: -8 }}
                   transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  className="space-y-5"
+                  className="space-y-4"
                 >
-                  <PWAInstallButton lang={lang} variant="card" />
+                  {settingsSection === 'menu' ? (
+                    <div className="space-y-3">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {t(lang, 'settingsHubSubtitle')}
+                      </p>
 
-                  {/* Call History (Who, When, Start–End Time & Duration) */}
-                  {(() => {
+                      <div className="rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] divide-y divide-slate-200/75 dark:divide-white/[0.06] overflow-hidden">
+                        {(
+                          [
+                            {
+                              id: 'theme' as const,
+                              title: t(lang, 'settingsCatThemeTitle'),
+                              desc: t(lang, 'settingsCatThemeDesc'),
+                              Icon: Palette,
+                              iconClass:
+                                'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border-[var(--looply-accent-border)]',
+                            },
+                            {
+                              id: 'privacy' as const,
+                              title: t(lang, 'settingsCatPrivacyTitle'),
+                              desc: t(lang, 'settingsCatPrivacyDesc'),
+                              Icon: ShieldCheck,
+                              iconClass:
+                                'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/25',
+                            },
+                            {
+                              id: 'install' as const,
+                              title: t(lang, 'settingsCatInstallTitle'),
+                              desc: t(lang, 'settingsCatInstallDesc'),
+                              Icon: Smartphone,
+                              iconClass:
+                                'bg-sky-500/12 text-sky-600 dark:text-sky-400 border-sky-500/25',
+                            },
+                            {
+                              id: 'notifications' as const,
+                              title: t(lang, 'settingsCatAlertsTitle'),
+                              desc: t(lang, 'settingsCatAlertsDesc'),
+                              Icon: Bell,
+                              iconClass:
+                                'bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/25',
+                            },
+                            {
+                              id: 'calls' as const,
+                              title: t(lang, 'callHistoryTitle'),
+                              desc: t(lang, 'settingsCatCallsDesc'),
+                              Icon: Phone,
+                              iconClass:
+                                'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 border-indigo-500/25',
+                            },
+                          ] as const
+                        )
+                          .filter((cat) => !isInstalledApp || cat.id !== 'install')
+                          .map((cat) => {
+                          const Icon = cat.Icon;
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => setSettingsSection(cat.id)}
+                              className="w-full min-h-[66px] px-3.5 py-3 flex items-center gap-3 text-left hover:bg-white/80 dark:hover:bg-[#181e2c]/90 transition-colors"
+                            >
+                              <span
+                                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${cat.iconClass}`}
+                              >
+                                <Icon className="w-4.5 h-4.5" />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {cat.title}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                  {cat.desc}
+                                </div>
+                              </div>
+                              <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                            </button>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleStartNewVersionSync(Boolean(pendingAppUpdate?.updateAvailable))
+                          }
+                          className="w-full min-h-[66px] px-3.5 py-3 flex items-center gap-3 text-left hover:bg-white/80 dark:hover:bg-[#181e2c]/90 transition-colors"
+                        >
+                          <span className="w-10 h-10 rounded-xl border bg-cyan-500/12 text-cyan-600 dark:text-cyan-400 border-cyan-500/25 flex items-center justify-center shrink-0">
+                            <RefreshCw className="w-4.5 h-4.5" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {t(lang, 'newVersionSyncTitle')}
+                              </span>
+                              {pendingAppUpdate?.updateAvailable && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                                  {t(lang, 'updateReadyBadge')}
+                                </span>
+                              )}
+                              {savedAppVersion && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] text-[10px] font-mono font-bold shrink-0">
+                                  v{savedAppVersion.slice(0, 6)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {pendingAppUpdate?.updateAvailable && pendingAppUpdate.releaseNote
+                                ? pendingAppUpdate.releaseNote
+                                : t(lang, 'newVersionSyncDesc')}
+                            </div>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                        </button>
+                      </div>
+
+                      {adminStatus?.isAdmin && (
+                        <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/75 dark:bg-[#141924]/70 p-3.5 space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-8 h-8 rounded-lg bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
+                                <BellRing className="w-4 h-4" />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                  {t(lang, 'sendUpdateReminderTitle')}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                  {t(lang, 'sendUpdateReminderDesc')}
+                                </div>
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#0e121a] border border-slate-200/80 dark:border-white/[0.08] text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                              {t(lang, 'oldDevicesCountLabel')}: {adminStatus.oldDeviceCount ?? 0}
+                            </span>
+                          </div>
+
+                          <input
+                            type="text"
+                            value={reminderNoteDraft}
+                            onChange={(e) => setReminderNoteDraft(e.target.value)}
+                            maxLength={140}
+                            placeholder={t(lang, 'sendUpdateNotePlaceholder')}
+                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#0e121a] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]/40"
+                          />
+
+                          <button
+                            type="button"
+                            disabled={sendingReminder}
+                            onClick={() => void handleSendOldVersionReminder()}
+                            className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-60 text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            {sendingReminder ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            <span>{t(lang, 'sendUpdateReminderBtn')}</span>
+                          </button>
+
+                          {reminderFeedback && (
+                            <p
+                              className={`text-[11px] font-medium ${
+                                reminderFeedback.type === 'ok'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {reminderFeedback.text}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      {/* Category Sub-Header Back Bar */}
+                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-white/[0.08]">
+                        <button
+                          type="button"
+                          onClick={() => setSettingsSection('menu')}
+                          className="min-h-[38px] px-2.5 -ml-1 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs font-semibold text-[var(--looply-accent-text)] inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <ArrowLeft className="w-4 h-4 shrink-0" />
+                          <span>{t(lang, 'settingsBackBtn')}</span>
+                        </button>
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                          {settingsSection === 'theme'
+                            ? t(lang, 'settingsCatThemeTitle')
+                            : settingsSection === 'privacy'
+                            ? t(lang, 'settingsCatPrivacyTitle')
+                            : settingsSection === 'install'
+                            ? t(lang, 'settingsCatInstallTitle')
+                            : settingsSection === 'notifications'
+                            ? t(lang, 'settingsCatAlertsTitle')
+                            : t(lang, 'callHistoryTitle')}
+                        </span>
+                      </div>
+
+                      {settingsSection === 'install' && !isInstalledApp && (
+                        <div className="space-y-4">
+                          <PWAInstallButton lang={lang} variant="card" />
+
+                          {/* Free Real App & Android APK Download ($0) */}
+                          <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          <Smartphone className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {t(lang, 'freeApkTitle')}
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                            {t(lang, 'freeApkSubtitle')}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[10px] font-bold whitespace-nowrap shrink-0">
+                        {t(lang, 'freeApkZeroCostBadge')}
+                      </span>
+                    </div>
+
+                    <a
+                      href="/api/download/apk"
+                      download="LoopLy.apk"
+                      className="w-full p-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-between gap-3 shadow-sm shadow-emerald-600/20 transition-colors group"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-9 h-9 rounded-lg bg-white/20 flex items-center justify-center shrink-0">
+                          <Download className="w-4 h-4" />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-xs sm:text-sm font-bold truncate">
+                            {t(lang, 'downloadRealApkBtn')}
+                          </span>
+                          <span className="block text-[10px] text-emerald-100 truncate">
+                            {t(lang, 'downloadRealApkHint')}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-white/20 text-[11px] font-bold shrink-0">
+                        .APK
+                      </span>
+                    </a>
+
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                        {t(lang, 'freeApkDirectInstallHint')}
+                      </p>
+                      <a
+                        href={getPublicAppOrigin()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[34px] px-3 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        <span>{t(lang, 'openStandaloneBrowserBtn')}</span>
+                      </a>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <a
+                        href="/api/download/web-bundle"
+                        download="looply-web-app.zip"
+                        className="p-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)] flex items-start gap-2.5 transition-colors group"
+                      >
+                        <span className="w-8 h-8 rounded-lg bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
+                          <Download className="w-4 h-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-[var(--looply-accent-text)] transition-colors">
+                            {t(lang, 'downloadWebBundleBtn')}
+                          </span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {t(lang, 'downloadWebBundleHint')}
+                          </span>
+                        </span>
+                      </a>
+
+                      <a
+                        href="/api/download/android-apk-kit"
+                        download="looply-android-apk-kit.zip"
+                        className="p-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)] flex items-start gap-2.5 transition-colors group"
+                      >
+                        <span className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                          <Package className="w-4 h-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-[var(--looply-accent-text)] transition-colors">
+                            {t(lang, 'downloadApkKitBtn')}
+                          </span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {t(lang, 'downloadApkKitHint')}
+                          </span>
+                        </span>
+                      </a>
+                    </div>
+
+                    {/* Auto-Sync Edits in Real App (OTA) */}
+                    <div className="p-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                            <RefreshCw className={`w-3.5 h-3.5 text-[var(--looply-accent-text)] ${otaSyncBusy ? 'animate-spin' : ''}`} />
+                            <span>{t(lang, 'apkAutoSyncTitle')}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {t(lang, 'apkAutoSyncDesc')}
+                          </p>
+                        </div>
+                        {otaVersion && (
+                          <span className="px-2 py-0.5 rounded-md bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] text-[10px] font-mono font-bold shrink-0">
+                            v{otaVersion.slice(0, 8)}
+                          </span>
+                        )}
+                      </div>
+
+                      {isApkEnv && (
+                        <>
+                          <div className="space-y-1">
+                            <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              {t(lang, 'apkSyncUrlLabel')}
+                            </label>
+                            <div className="flex gap-1.5">
+                              <input
+                                type="url"
+                                value={otaUrl}
+                                onChange={(e) => setOtaUrl(e.target.value)}
+                                placeholder={getPublicAppOrigin()}
+                                className="flex-1 min-w-0 min-h-[34px] px-2.5 rounded-lg bg-slate-50 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const bridge = getLoopLyBridge();
+                                  const clean = otaUrl.trim().replace(/\/+$/, '') || getPublicAppOrigin();
+                                  bridge?.setOtaSyncUrl?.(clean, otaLiveMode);
+                                  setOtaSyncBusy(true);
+                                  setOtaStatusMsg(lang === 'bn' ? 'সিঙ্ক চেক হচ্ছে...' : 'Checking for edits...');
+                                  bridge?.checkOtaNow?.();
+                                }}
+                                disabled={otaSyncBusy}
+                                className="min-h-[34px] px-3 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${otaSyncBusy ? 'animate-spin' : ''}`} />
+                                <span>{t(lang, 'apkSyncNowBtn')}</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = !otaLiveMode;
+                                setOtaLiveMode(next);
+                                const bridge = getLoopLyBridge();
+                                const clean = otaUrl.trim().replace(/\/+$/, '') || getPublicAppOrigin();
+                                bridge?.setOtaSyncUrl?.(clean, next);
+                              }}
+                              className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                otaLiveMode
+                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-slate-50 dark:bg-[#141924] border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {t(lang, 'apkLiveModeBtn')}: {otaLiveMode ? 'ON' : 'OFF'}
+                            </button>
+                            {otaStatusMsg && (
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                {otaStatusMsg}
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                        </div>
+                      )}
+
+                      {settingsSection === 'calls' && (() => {
                     const completedCalls = callHistory.filter(
                       (c) => c.status === 'ended' || c.status === 'missed' || c.status === 'declined'
                     );
@@ -1011,12 +1566,12 @@ export const ProfileModal: React.FC<Props> = ({
                           )}
                         </div>
 
-                        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
-                          <p className="text-xs text-slate-500 dark:text-[#a6a4ad]">
+                        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             {t(lang, 'callHistorySubtitle')}
                           </p>
 
-                          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0e0f13] border border-slate-200 dark:border-[#24252c]">
+                          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
                             {(
                               [
                                 { id: 'all' as const, label: t(lang, 'callFilterAll') },
@@ -1030,8 +1585,8 @@ export const ProfileModal: React.FC<Props> = ({
                                 onClick={() => setCallHistoryFilter(opt.id)}
                                 className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
                                   callHistoryFilter === opt.id
-                                    ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] shadow-sm'
-                                    : 'text-slate-600 dark:text-[#96949c] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                                    ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                                 }`}
                               >
                                 {opt.label}
@@ -1040,9 +1595,9 @@ export const ProfileModal: React.FC<Props> = ({
                           </div>
 
                           {filteredCalls.length === 0 ? (
-                            <div className="py-5 px-3 rounded-xl bg-white dark:bg-[#15161b] border border-dashed border-slate-200 dark:border-[#2b2c33] text-center space-y-1.5">
-                              <Phone className="w-5 h-5 text-slate-400 dark:text-[#777780] mx-auto" />
-                              <p className="text-xs text-slate-500 dark:text-[#a6a4ad] leading-relaxed">
+                            <div className="py-5 px-3 rounded-xl bg-white dark:bg-[#0f131c] border border-dashed border-slate-200 dark:border-white/[0.08] text-center space-y-1.5">
+                              <Phone className="w-5 h-5 text-slate-400 dark:text-slate-500 mx-auto" />
+                              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                                 {t(lang, 'callHistoryEmpty')}
                               </p>
                             </div>
@@ -1114,25 +1669,25 @@ export const ProfileModal: React.FC<Props> = ({
                                 return (
                                   <div
                                     key={callItem.id}
-                                    className="p-2.5 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-2.5"
+                                    className="p-2.5 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-2.5"
                                   >
                                     <div className="flex items-start gap-2.5 min-w-0 flex-1">
                                       <UserAvatar
                                         name={peerName}
                                         photoUrl={peerPhoto}
                                         size="sm"
-                                        ringColorClass="ring-white dark:ring-[#15161b]"
+                                        ringColorClass="ring-white dark:ring-[#0f131c]"
                                       />
                                       <div className="min-w-0 flex-1 space-y-1">
                                         <div className="flex items-center gap-1.5 flex-wrap">
-                                          <span className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0] truncate max-w-[150px]">
+                                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate max-w-[150px]">
                                             {peerName}
                                           </span>
                                           <span
                                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
                                               isMissedOrDeclined
                                                 ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
-                                                : 'bg-emerald-500/12 text-emerald-700 dark:text-[#d2f885]'
+                                                : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
                                             }`}
                                           >
                                             <StatusIcon className="w-2.5 h-2.5 shrink-0" />
@@ -1142,9 +1697,9 @@ export const ProfileModal: React.FC<Props> = ({
                                                 : t(lang, 'callIncomingLabel')}
                                             </span>
                                           </span>
-                                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 dark:text-[#a6a4ad]">
+                                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">
                                             {callItem.mode === 'video' ? (
-                                              <Video className="w-3 h-3 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+                                              <Video className="w-3 h-3 text-[var(--looply-accent-text)] shrink-0" />
                                             ) : (
                                               <Phone className="w-3 h-3 text-emerald-500 shrink-0" />
                                             )}
@@ -1153,26 +1708,26 @@ export const ProfileModal: React.FC<Props> = ({
                                         </div>
 
                                         {peerGmailHint && (
-                                          <div className="text-[10px] text-slate-500 dark:text-[#8b8992] truncate font-mono-tabular">
+                                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono-tabular">
                                             {peerGmailHint}
                                           </div>
                                         )}
 
-                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular text-slate-600 dark:text-[#c7c5cc]">
+                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300">
                                           {dateLabel && (
-                                            <span className="font-sans font-medium text-slate-500 dark:text-[#a6a4ad]">
+                                            <span className="font-sans font-medium text-slate-500 dark:text-slate-400">
                                               {dateLabel}
                                             </span>
                                           )}
                                           <span className="inline-flex items-center gap-1">
-                                            <Clock className="w-3 h-3 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+                                            <Clock className="w-3 h-3 text-[var(--looply-accent-text)] shrink-0" />
                                             <span>{timeRange}</span>
                                           </span>
                                           <span
                                             className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
                                               isMissedOrDeclined
                                                 ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400'
-                                                : 'bg-emerald-50 dark:bg-[#2a2f22] text-emerald-700 dark:text-[#d2f885]'
+                                                : 'bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-400'
                                             }`}
                                           >
                                             {durClock}
@@ -1188,7 +1743,7 @@ export const ProfileModal: React.FC<Props> = ({
                                           onClick={() => onOpenChatFromCall(callItem.chatId)}
                                           title={t(lang, 'callOpenChatBtn')}
                                           aria-label={t(lang, 'callOpenChatBtn')}
-                                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#23242b] text-slate-600 dark:text-[#d6d4dc] flex items-center justify-center transition-colors"
+                                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors"
                                         >
                                           <MessageSquare className="w-3.5 h-3.5" />
                                         </button>
@@ -1201,7 +1756,7 @@ export const ProfileModal: React.FC<Props> = ({
                                           }
                                           title={t(lang, 'callCallbackVoice')}
                                           aria-label={t(lang, 'callCallbackVoice')}
-                                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] flex items-center justify-center transition-colors"
+                                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] flex items-center justify-center transition-colors shadow-xs"
                                         >
                                           {callItem.mode === 'video' ? (
                                             <Video className="w-3.5 h-3.5" />
@@ -1221,17 +1776,14 @@ export const ProfileModal: React.FC<Props> = ({
                     );
                   })()}
 
-                  {/* Appearance & Worldwide Language */}
-                  <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      {t(lang, 'appearanceSection')}
-                    </div>
+                  {settingsSection === 'theme' && (
+                  <div className="space-y-4">
                     <div className="space-y-3">
                       <div className="space-y-1.5">
                         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                           {t(lang, 'themeLabel')}
                         </label>
-                        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-[#0e0f13] rounded-xl border border-slate-200 dark:border-[#24252c]">
+                        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-[#0b0e15] rounded-xl border border-slate-200/80 dark:border-white/[0.08]">
                           {(
                             [
                               { id: 'light' as const, label: t(lang, 'lightMode'), Icon: Sun },
@@ -1248,14 +1800,14 @@ export const ProfileModal: React.FC<Props> = ({
                                 className={`relative z-10 min-h-[38px] py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                                   active
                                     ? 'text-[var(--looply-accent-text)]'
-                                    : 'text-slate-600 dark:text-[#96949c] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                                 }`}
                               >
                                 {active && (
                                   <motion.span
                                     layoutId="profileThemeIndicator"
                                     transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-                                    className="absolute inset-0 rounded-lg -z-10 shadow-sm bg-white dark:bg-[#23242b]"
+                                    className="absolute inset-0 rounded-lg -z-10 shadow-sm bg-white dark:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08]"
                                   />
                                 )}
                                 <Icon className={`w-3.5 h-3.5 shrink-0 ${opt.id === 'light' && active ? 'text-amber-500' : ''}`} />
@@ -1266,127 +1818,402 @@ export const ProfileModal: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      {/* Customizable Chat & Message Bubble Color */}
-                      {onChangeAccentTheme && (
-                        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-start gap-2 min-w-0">
-                              <Palette className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0]">
-                                  {t(lang, 'chatColorLabel')}
-                                </div>
-                                <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad] leading-snug mt-0.5">
-                                  {t(lang, 'chatColorHint')}
-                                </p>
+                      {/* Customizable Chat Wallpaper & Message Bubble Theme */}
+                      {(onChangeAccentTheme || onChangeChatWallpaper) && (
+                        <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-4">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <Palette className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                {t(lang, 'chatColorLabel')}
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                                {t(lang, 'chatColorHint')}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Live Combined Wallpaper + Bubble Preview */}
+                          <div className="relative p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] overflow-hidden chat-wallpaper-surface">
+                            <div className="chat-wallpaper-layer" aria-hidden="true" />
+                            <div className="relative z-[1] flex flex-col gap-2">
+                              <div className="self-start max-w-[78%] px-3 py-1.5 rounded-2xl rounded-bl-sm bg-white/95 dark:bg-[#161c28]/95 text-[11px] text-slate-800 dark:text-slate-100 border border-slate-200/70 dark:border-white/[0.08] shadow-xs">
+                                LoopLy 👋
+                              </div>
+                              <div className="self-end max-w-[82%] px-3 py-1.5 rounded-2xl rounded-br-sm bg-[var(--looply-bubble-bg)] text-[var(--looply-bubble-fg)] text-[11px] font-medium shadow-xs flex items-end gap-1.5">
+                                <span>{t(lang, 'colorPreviewSample')}</span>
+                                <CheckCheck className="w-3 h-3 opacity-80 shrink-0" />
                               </div>
                             </div>
                           </div>
 
-                          {/* Live Mini Message Bubble Preview */}
-                          <div className="p-2.5 rounded-xl bg-slate-100/90 dark:bg-[#0c0d10] border border-slate-200/80 dark:border-[#24252c] flex flex-col gap-1.5">
-                            <div className="self-start max-w-[78%] px-3 py-1.5 rounded-2xl rounded-bl-sm bg-white dark:bg-[#292a31] text-[11px] text-slate-800 dark:text-[#e6e5e7] border border-slate-200/70 dark:border-white/8">
-                              LoopLy 👋
-                            </div>
-                            <div className="self-end max-w-[82%] px-3 py-1.5 rounded-2xl rounded-br-sm bg-[var(--looply-bubble-bg)] text-[var(--looply-bubble-fg)] text-[11px] font-medium shadow-xs">
-                              {t(lang, 'colorPreviewSample')}
-                            </div>
-                          </div>
+                          {/* 1. Message Bubble Color Theme */}
+                          {onChangeAccentTheme && (
+                            <div className="space-y-2.5 pt-2 border-t border-slate-200/80 dark:border-white/[0.06]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                  {t(lang, 'bubbleColorSubLabel')}
+                                </span>
+                                {accentTheme.presetId !== 'classic-blue' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onChangeAccentTheme(DEFAULT_ACCENT_THEME)}
+                                    className="text-[11px] font-semibold text-[var(--looply-accent-text)] hover:underline whitespace-nowrap shrink-0"
+                                  >
+                                    {t(lang, 'resetClassicBlueBtn')}
+                                  </button>
+                                )}
+                              </div>
 
-                          {/* Preset Swatches */}
-                          <div className="grid grid-cols-4 gap-2">
-                            {ACCENT_PRESETS.map((preset) => {
-                              const isSelected = accentTheme.presetId === preset.id;
-                              return (
+                              <div className="grid grid-cols-4 gap-2">
+                                {ACCENT_PRESETS.map((preset) => {
+                                  const isSelected = accentTheme.presetId === preset.id;
+                                  return (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() =>
+                                        onChangeAccentTheme({
+                                          presetId: preset.id,
+                                          customHex: preset.swatchHex,
+                                        })
+                                      }
+                                      className={`min-h-[56px] p-2 rounded-xl border text-center flex flex-col items-center justify-center gap-1.5 transition-all ${
+                                        isSelected
+                                          ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
+                                          : 'bg-white/75 dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`w-6 h-6 rounded-full flex items-center justify-center shadow-xs border border-black/10 dark:border-white/15 ${PRESET_SWATCH_CLASSES[preset.id]}`}
+                                      >
+                                        {isSelected && (
+                                          <Check
+                                            className={`w-3.5 h-3.5 ${
+                                              preset.id === 'afterglow-lime' ? 'text-[#1d2814]' : 'text-white'
+                                            }`}
+                                          />
+                                        )}
+                                      </span>
+                                      <span className="text-[10px] font-semibold text-slate-700 dark:text-slate-300 truncate w-full">
+                                        {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent)] transition-colors">
+                                  <input
+                                    type="color"
+                                    value={accentTheme.customHex || '#2563eb'}
+                                    onChange={(e) =>
+                                      onChangeAccentTheme({
+                                        presetId: 'custom',
+                                        customHex: e.target.value,
+                                      })
+                                    }
+                                    aria-label={t(lang, 'customColorLabel')}
+                                    className="w-6 h-6 rounded-md cursor-pointer border-0 bg-transparent p-0"
+                                  />
+                                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                    {t(lang, 'customColorLabel')}
+                                  </span>
+                                  <span className="text-[10px] font-mono-tabular text-slate-400 dark:text-slate-500 uppercase">
+                                    {accentTheme.presetId === 'custom'
+                                      ? accentTheme.customHex
+                                      : '#HEX'}
+                                  </span>
+                                </label>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* 2. Chat Wallpaper Selection */}
+                          {onChangeChatWallpaper && (
+                            <div className="space-y-2.5 pt-3 border-t border-slate-200/80 dark:border-white/[0.06]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                  {t(lang, 'wallpaperSubLabel')}
+                                </span>
+                                {chatWallpaper.presetId !== 'default' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setWallpaperError('');
+                                      onChangeChatWallpaper({
+                                        ...chatWallpaper,
+                                        presetId: 'default',
+                                      });
+                                    }}
+                                    className="text-[11px] font-semibold text-[var(--looply-accent-text)] hover:underline whitespace-nowrap shrink-0"
+                                  >
+                                    {t(lang, 'resetWallpaperBtn')}
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-4 gap-2">
+                                {CHAT_WALLPAPER_PRESETS.map((wp) => {
+                                  const isSelected = chatWallpaper.presetId === wp.id;
+                                  return (
+                                    <button
+                                      key={wp.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setWallpaperError('');
+                                        onChangeChatWallpaper({
+                                          ...chatWallpaper,
+                                          presetId: wp.id,
+                                        });
+                                      }}
+                                      className={`min-h-[62px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all ${
+                                        isSelected
+                                          ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
+                                          : 'bg-white/75 dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`w-full h-8 rounded-lg border border-black/10 dark:border-white/10 flex items-center justify-center ${wp.thumbClass}`}
+                                      >
+                                        {isSelected && (
+                                          <span className="w-4 h-4 rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center shadow-xs">
+                                            <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span className="text-[10px] font-semibold text-slate-700 dark:text-slate-300 truncate w-full">
+                                        {lang === 'bn' ? wp.labelBn : wp.labelEn}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+
+                                {/* Custom Tint Wallpaper */}
                                 <button
-                                  key={preset.id}
                                   type="button"
-                                  onClick={() =>
-                                    onChangeAccentTheme({
-                                      presetId: preset.id,
-                                      customHex: preset.swatchHex,
-                                    })
-                                  }
-                                  className={`p-2 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all ${
-                                    isSelected
-                                      ? 'bg-white dark:bg-[#23242b] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
-                                      : 'bg-white/70 dark:bg-[#15161b] border-slate-200 dark:border-[#2b2c33] hover:border-slate-300 dark:hover:border-[#3b3d47]'
+                                  onClick={() => {
+                                    setWallpaperError('');
+                                    onChangeChatWallpaper({
+                                      ...chatWallpaper,
+                                      presetId: 'solid-custom',
+                                    });
+                                  }}
+                                  className={`min-h-[62px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all ${
+                                    chatWallpaper.presetId === 'solid-custom'
+                                      ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
+                                      : 'bg-white/75 dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
+                                  }`}
+                                >
+                                  <span className="w-full h-8 rounded-lg border border-black/10 dark:border-white/10 flex items-center justify-center wp-thumb-solid-custom">
+                                    {chatWallpaper.presetId === 'solid-custom' && (
+                                      <span className="w-4 h-4 rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center shadow-xs">
+                                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="text-[10px] font-semibold text-slate-700 dark:text-slate-300 truncate w-full">
+                                    {t(lang, 'customTintWallpaperLabel')}
+                                  </span>
+                                </button>
+
+                                {/* Custom Photo Wallpaper */}
+                                <button
+                                  type="button"
+                                  disabled={wallpaperBusy}
+                                  onClick={() => {
+                                    if (chatWallpaper.hasCustomImage && chatWallpaper.presetId !== 'custom-image') {
+                                      setWallpaperError('');
+                                      onChangeChatWallpaper({
+                                        ...chatWallpaper,
+                                        presetId: 'custom-image',
+                                      });
+                                    } else {
+                                      wallpaperFileInputRef.current?.click();
+                                    }
+                                  }}
+                                  className={`min-h-[62px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all ${
+                                    chatWallpaper.presetId === 'custom-image'
+                                      ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
+                                      : 'bg-white/75 dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
                                   }`}
                                 >
                                   <span
-                                    className={`w-6 h-6 rounded-full flex items-center justify-center shadow-xs border border-black/10 dark:border-white/15 ${PRESET_SWATCH_CLASSES[preset.id]}`}
+                                    className={`w-full h-8 rounded-lg border border-black/10 dark:border-white/10 flex items-center justify-center ${
+                                      chatWallpaper.hasCustomImage
+                                        ? 'wp-thumb-custom-photo'
+                                        : 'bg-slate-100 dark:bg-[#0b0e15] text-slate-500 dark:text-slate-400'
+                                    }`}
                                   >
-                                    {isSelected && (
-                                      <Check
-                                        className={`w-3.5 h-3.5 ${
-                                          preset.id === 'afterglow-lime' ? 'text-[#1d2814]' : 'text-white'
-                                        }`}
-                                      />
+                                    {wallpaperBusy ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--looply-accent-text)]" />
+                                    ) : chatWallpaper.presetId === 'custom-image' ? (
+                                      <span className="w-4 h-4 rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center shadow-xs">
+                                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                      </span>
+                                    ) : (
+                                      <ImagePlus className="w-3.5 h-3.5" />
                                     )}
                                   </span>
-                                  <span className="text-[10px] font-semibold text-slate-700 dark:text-[#d6d4dc] truncate w-full">
-                                    {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                                  <span className="text-[10px] font-semibold text-slate-700 dark:text-slate-300 truncate w-full">
+                                    {t(lang, 'customPhotoWallpaperBtn')}
                                   </span>
                                 </button>
-                              );
-                            })}
-                          </div>
+                              </div>
 
-                          {/* Custom Color Wheel Picker & Quick Reset to Original Blue */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80 dark:border-[#2b2c33]">
-                            <label className="inline-flex items-center gap-2 cursor-pointer px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33] hover:border-[var(--looply-accent)] transition-colors">
                               <input
-                                type="color"
-                                value={accentTheme.customHex || '#2563eb'}
-                                onChange={(e) =>
-                                  onChangeAccentTheme({
-                                    presetId: 'custom',
-                                    customHex: e.target.value,
-                                  })
-                                }
-                                aria-label={t(lang, 'customColorLabel')}
-                                className="w-6 h-6 rounded-md cursor-pointer border-0 bg-transparent p-0"
+                                ref={wallpaperFileInputRef}
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={async (e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (!file) return;
+                                  setWallpaperBusy(true);
+                                  setWallpaperError('');
+                                  try {
+                                    const dataUrl = await prepareWallpaperImage(file);
+                                    const saved = saveWallpaperImageDataUrl(dataUrl);
+                                    if (!saved) {
+                                      throw new Error(
+                                        lang === 'bn'
+                                          ? 'ছবিটি ব্রাউজারে সেভ করা যায়নি।'
+                                          : 'Could not store wallpaper image locally.'
+                                      );
+                                    }
+                                    onChangeChatWallpaper({
+                                      ...chatWallpaper,
+                                      presetId: 'custom-image',
+                                      hasCustomImage: true,
+                                    });
+                                  } catch (err) {
+                                    setWallpaperError(
+                                      err instanceof Error ? err.message : 'Wallpaper upload failed.'
+                                    );
+                                  } finally {
+                                    setWallpaperBusy(false);
+                                  }
+                                }}
                               />
-                              <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
-                                {t(lang, 'customColorLabel')}
-                              </span>
-                              <span className="text-[10px] font-mono-tabular text-slate-400 dark:text-[#777780] uppercase">
-                                {accentTheme.presetId === 'custom'
-                                  ? accentTheme.customHex
-                                  : '#HEX'}
-                              </span>
-                            </label>
 
-                            {accentTheme.presetId !== 'classic-blue' && (
-                              <button
-                                type="button"
-                                onClick={() => onChangeAccentTheme(DEFAULT_ACCENT_THEME)}
-                                className="min-h-[34px] px-3 rounded-xl bg-[#2563eb]/12 hover:bg-[#2563eb]/20 text-[#2563eb] dark:text-[#60a5fa] text-[11px] font-semibold transition-colors"
-                              >
-                                {t(lang, 'resetClassicBlueBtn')}
-                              </button>
-                            )}
-                          </div>
+                              {/* Custom Tint Color Wheel & Photo Actions */}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent)] transition-colors">
+                                  <input
+                                    type="color"
+                                    value={chatWallpaper.customTintHex || '#2563eb'}
+                                    onChange={(e) => {
+                                      setWallpaperError('');
+                                      onChangeChatWallpaper({
+                                        ...chatWallpaper,
+                                        presetId: 'solid-custom',
+                                        customTintHex: e.target.value,
+                                      });
+                                    }}
+                                    aria-label={t(lang, 'customTintWallpaperLabel')}
+                                    className="w-6 h-6 rounded-md cursor-pointer border-0 bg-transparent p-0"
+                                  />
+                                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                    {t(lang, 'customTintWallpaperLabel')}
+                                  </span>
+                                </label>
+
+                                {chatWallpaper.hasCustomImage && (
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => wallpaperFileInputRef.current?.click()}
+                                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent)] text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                                    >
+                                      {t(lang, 'changePhotoWallpaperBtn')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        saveWallpaperImageDataUrl('');
+                                        onChangeChatWallpaper({
+                                          ...chatWallpaper,
+                                          presetId:
+                                            chatWallpaper.presetId === 'custom-image'
+                                              ? 'default'
+                                              : chatWallpaper.presetId,
+                                          hasCustomImage: false,
+                                        });
+                                      }}
+                                      className="min-h-[38px] px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-semibold whitespace-nowrap"
+                                    >
+                                      {t(lang, 'removePhotoWallpaperBtn')}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Contrast Dimming Controls for Solid Tint / Custom Photo */}
+                              {(chatWallpaper.presetId === 'custom-image' ||
+                                chatWallpaper.presetId === 'solid-custom') && (
+                                <div className="flex items-center justify-between gap-3 pt-1">
+                                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                    {t(lang, 'wallpaperDimLabel')}
+                                  </span>
+                                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08]">
+                                    {(
+                                      [
+                                        { id: 'light' as WallpaperDimStrength, label: t(lang, 'wallpaperDimLight') },
+                                        { id: 'medium' as WallpaperDimStrength, label: t(lang, 'wallpaperDimMedium') },
+                                        { id: 'deep' as WallpaperDimStrength, label: t(lang, 'wallpaperDimDeep') },
+                                      ] as const
+                                    ).map((opt) => (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() =>
+                                          onChangeChatWallpaper({
+                                            ...chatWallpaper,
+                                            dimStrength: opt.id,
+                                          })
+                                        }
+                                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                          chatWallpaper.dimStrength === opt.id
+                                            ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {wallpaperError && (
+                                <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                                  {wallpaperError}
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
 
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <label className="block text-xs font-medium text-slate-600 dark:text-[#a6a4ad]">
+                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                             {t(lang, 'languageLabel')}
                           </label>
-                          <span className="text-[11px] font-semibold text-[#4d7c0f] dark:text-[#d2f885]">
+                          <span className="text-[11px] font-semibold text-[var(--looply-accent-text)]">
                             {activeLangMeta.nativeName} ({activeLangMeta.englishName})
                           </span>
                         </div>
-                        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-[#0e0f13] rounded-xl border border-slate-200 dark:border-[#24252c]">
+                        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-[#0b0e15] rounded-xl border border-slate-200/80 dark:border-white/[0.08]">
                           <button
                             type="button"
                             onClick={() => handleSelectLanguage('en')}
-                            className={`py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                            className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                               selectedLang === 'en'
-                                ? 'bg-white dark:bg-[#30332a] text-slate-900 dark:text-[#d2f885] shadow-sm'
-                                : 'text-slate-600 dark:text-[#96949c]'
+                                ? 'bg-white dark:bg-[#181e2c] text-[var(--looply-accent-text)] shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400'
                             }`}
                           >
                             English
@@ -1394,10 +2221,10 @@ export const ProfileModal: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleSelectLanguage('bn')}
-                            className={`py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                            className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                               selectedLang === 'bn'
-                                ? 'bg-white dark:bg-[#30332a] text-slate-900 dark:text-[#d2f885] shadow-sm'
-                                : 'text-slate-600 dark:text-[#96949c]'
+                                ? 'bg-white dark:bg-[#181e2c] text-[var(--looply-accent-text)] shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400'
                             }`}
                           >
                             বাংলা
@@ -1405,10 +2232,10 @@ export const ProfileModal: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => setWorldLangOpen((v) => !v)}
-                            className={`py-1.5 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition-colors ${
+                            className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
                               worldLangOpen || (selectedLang !== 'en' && selectedLang !== 'bn')
-                                ? 'bg-white dark:bg-[#30332a] text-[#4d7c0f] dark:text-[#d2f885] shadow-sm'
-                                : 'text-slate-600 dark:text-[#96949c]'
+                                ? 'bg-white dark:bg-[#181e2c] text-[var(--looply-accent-text)] shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400'
                             }`}
                           >
                             <Globe className="w-3.5 h-3.5 shrink-0" />
@@ -1417,13 +2244,13 @@ export const ProfileModal: React.FC<Props> = ({
                         </div>
 
                         {worldLangOpen && (
-                          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1b1c22] border border-slate-200 dark:border-[#2b2c33] space-y-2.5">
+                          <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
                             <input
                               type="text"
                               value={langSearch}
                               onChange={(e) => setLangSearch(e.target.value)}
                               placeholder={t(lang, 'searchLanguagesPlaceholder')}
-                              className="w-full min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33] text-xs focus:outline-none focus:ring-2 focus:ring-[#4d7c0f] dark:focus:ring-[#d2f885]/50"
+                              className="w-full min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                             />
                             <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
                               {filteredWorldLanguages.map((item) => {
@@ -1435,8 +2262,8 @@ export const ProfileModal: React.FC<Props> = ({
                                     onClick={() => handleSelectLanguage(item.code)}
                                     className={`px-2.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 ${
                                       isSel
-                                        ? 'bg-[#3f6212] dark:bg-[#d2f885] border-[#3f6212] dark:border-[#d2f885] text-white dark:text-[#1d2814]'
-                                        : 'bg-white dark:bg-[#15161b] border-slate-200 dark:border-[#2b2c33] text-slate-800 dark:text-[#f4f2f0] hover:border-[#4d7c0f] dark:hover:border-[#d2f885]/40'
+                                        ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                                        : 'bg-white dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] text-slate-800 dark:text-slate-100 hover:border-[var(--looply-accent-border)]'
                                     }`}
                                   >
                                     <div className="min-w-0">
@@ -1445,7 +2272,7 @@ export const ProfileModal: React.FC<Props> = ({
                                       </div>
                                       <div
                                         className={`text-[10px] truncate ${
-                                          isSel ? 'opacity-80' : 'text-slate-400 dark:text-[#777780]'
+                                          isSel ? 'opacity-80' : 'text-slate-400 dark:text-slate-500'
                                         }`}
                                       >
                                         {item.englishName}
@@ -1459,28 +2286,50 @@ export const ProfileModal: React.FC<Props> = ({
                           </div>
                         )}
                       </div>
+
+                      <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <CornerDownLeft className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                              {t(lang, 'enterToSendLabel')}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
+                              {t(lang, 'enterToSendHint')}
+                            </div>
+                          </div>
+                        </div>
+                        <AnimatedSwitch
+                          checked={enterToSend}
+                          onToggle={() => onToggleEnterToSend(!enterToSend)}
+                          label={t(lang, 'enterToSendLabel')}
+                        />
+                      </div>
                     </div>
                   </div>
+                  )}
 
+                  {settingsSection === 'notifications' && (
+                  <div className="space-y-4">
                   {/* Sound & Alerts */}
                   <div className="space-y-2.5">
                     <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t(lang, 'notificationsSection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3.5">
+                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3.5">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           {soundOn ? (
-                            <Volume2 className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] mt-0.5 shrink-0" />
+                            <Volume2 className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
                           ) : (
                             <VolumeX className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
                           )}
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'soundSettingLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
                               {t(lang, 'soundSettingHint')}
                             </div>
                           </div>
@@ -1493,44 +2342,82 @@ export const ProfileModal: React.FC<Props> = ({
                       </div>
 
                       {notifPermission !== 'unsupported' && (
-                        <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
-                          <div className="flex items-start gap-2.5 min-w-0">
-                            {notifPermission === 'granted' ? (
-                              <BellRing className="w-4 h-4 text-emerald-600 dark:text-[#d2f885] mt-0.5 shrink-0" />
-                            ) : (
-                              <Bell className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
-                            )}
-                            <div className="min-w-0">
-                              <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
-                                {t(lang, 'alertsSettingLabel')}
-                              </div>
-                              <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
-                                {notifPermission === 'granted'
-                                  ? t(lang, 'bgAlertsActive')
-                                  : notifPermission === 'denied'
-                                  ? t(lang, 'bgAlertsBlocked')
-                                  : t(lang, 'enableBgAlerts')}
+                        <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              {notifPermission === 'granted' ? (
+                                <BellRing className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                              ) : (
+                                <Bell className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                                  {t(lang, 'alertsSettingLabel')}
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400">
+                                  {notifPermission === 'granted'
+                                    ? pushRegistered
+                                      ? t(lang, 'instantPushActiveLabel')
+                                      : t(lang, 'bgAlertsActive')
+                                    : notifPermission === 'denied'
+                                    ? t(lang, 'bgAlertsBlocked')
+                                    : t(lang, 'enableBgAlerts')}
+                                </div>
                               </div>
                             </div>
+                            {notifPermission === 'granted' && !pushRegistered && onRepairPushSync ? (
+                              <button
+                                type="button"
+                                onClick={() => void onRepairPushSync()}
+                                className="min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] transition-colors"
+                              >
+                                {t(lang, 'syncPushBtn')}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={notifPermission === 'granted' || notifPermission === 'denied'}
+                                onClick={onRequestBgNotifications}
+                                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                                  notifPermission === 'granted'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    : notifPermission === 'denied'
+                                    ? 'bg-slate-200 dark:bg-[#181e2c] text-slate-500'
+                                    : 'bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)]'
+                                }`}
+                              >
+                                {notifPermission === 'granted'
+                                  ? t(lang, 'alertsActiveBtn')
+                                  : notifPermission === 'denied'
+                                  ? t(lang, 'alertsBlockedBtn')
+                                  : t(lang, 'enableAlertsBtn')}
+                              </button>
+                            )}
                           </div>
-                          <button
-                            type="button"
-                            disabled={notifPermission === 'granted' || notifPermission === 'denied'}
-                            onClick={onRequestBgNotifications}
-                            className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                              notifPermission === 'granted'
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#d2f885]'
-                                : notifPermission === 'denied'
-                                ? 'bg-slate-200 dark:bg-[#23242b] text-slate-500'
-                                : 'bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814]'
-                            }`}
-                          >
-                            {notifPermission === 'granted'
-                              ? t(lang, 'alertsActiveBtn')
-                              : notifPermission === 'denied'
-                              ? t(lang, 'alertsBlockedBtn')
-                              : t(lang, 'enableAlertsBtn')}
-                          </button>
+                          {notifPermission === 'denied' && (
+                            <p className="text-[11px] text-amber-600 dark:text-amber-400 pl-6">
+                              {t(lang, 'deniedPushHint')}
+                            </p>
+                          )}
+                          {isApkEnv ? (
+                            <p className="text-[11px] text-amber-600 dark:text-amber-400 pl-6 leading-snug">
+                              {t(lang, 'apkClosedPushHint')}
+                            </p>
+                          ) : (
+                            notifPermission === 'granted' &&
+                            onTestClosedAppPush && (
+                              <div className="pl-6 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void onTestClosedAppPush()}
+                                  className="min-h-[32px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#0f131c] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors"
+                                >
+                                  <BellRing className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
+                                  <span>{t(lang, 'testRealPushBtn')}</span>
+                                </button>
+                              </div>
+                            )
+                          )}
                         </div>
                       )}
                     </div>
@@ -1538,19 +2425,19 @@ export const ProfileModal: React.FC<Props> = ({
 
                   {/* Permissions & Device Storage */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-[#a6a4ad]">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t(lang, 'permissionsStorageSection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
+                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <Camera className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
+                          <Camera className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'permCamera')}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
                               {cameraPerm === 'granted'
                                 ? t(lang, 'permAllowed')
                                 : cameraPerm === 'denied'
@@ -1565,10 +2452,10 @@ export const ProfileModal: React.FC<Props> = ({
                           onClick={() => void handleRequestDevicePermission('camera')}
                           className={`min-h-[32px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
                             cameraPerm === 'granted'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#d2f885]'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                               : cameraPerm === 'denied'
-                              ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                              : 'bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814]'
+                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                              : 'bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)]'
                           }`}
                         >
                           {cameraPerm === 'granted'
@@ -1579,14 +2466,14 @@ export const ProfileModal: React.FC<Props> = ({
                         </button>
                       </div>
 
-                      <div className="pt-2.5 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
+                      <div className="pt-2.5 border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <Mic className="w-4 h-4 text-emerald-600 dark:text-[#d2f885] shrink-0" />
+                          <Mic className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'permMic')}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
                               {micPerm === 'granted'
                                 ? t(lang, 'permAllowed')
                                 : micPerm === 'denied'
@@ -1601,10 +2488,10 @@ export const ProfileModal: React.FC<Props> = ({
                           onClick={() => void handleRequestDevicePermission('microphone')}
                           className={`min-h-[32px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
                             micPerm === 'granted'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#d2f885]'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                               : micPerm === 'denied'
-                              ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                              : 'bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814]'
+                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                              : 'bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)]'
                           }`}
                         >
                           {micPerm === 'granted'
@@ -1615,14 +2502,14 @@ export const ProfileModal: React.FC<Props> = ({
                         </button>
                       </div>
 
-                      <div className="pt-2.5 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-2 flex-wrap">
+                      <div className="pt-2.5 border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <HardDrive className="w-4 h-4 text-slate-500 dark:text-[#a6a4ad] shrink-0" />
+                          <HardDrive className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'permStorage')}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-[#a6a4ad] font-mono-tabular">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
                               {storageInfo.usedMb} MB / {storageInfo.quotaMb}
                             </div>
                           </div>
@@ -1632,53 +2519,57 @@ export const ProfileModal: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => void handleRequestStoragePersist()}
-                              className="min-h-[32px] px-2.5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-[11px] font-semibold whitespace-nowrap"
+                              className="min-h-[32px] px-2.5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold whitespace-nowrap"
                             >
                               {t(lang, 'enablePersistenceBtn')}
                             </button>
                           )}
                           {storageInfo.persisted === true && (
-                            <span className="min-h-[32px] px-2.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-[#d2f885] text-[11px] font-semibold inline-flex items-center">
+                            <span className="min-h-[32px] px-2.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-semibold inline-flex items-center">
                               {t(lang, 'persistentActiveBtn')}
                             </span>
                           )}
                           <button
                             type="button"
                             onClick={() => void handleClearAppCache()}
-                            className="min-h-[32px] px-2.5 rounded-xl border border-slate-200 dark:border-[#2f3038] bg-white dark:bg-[#15161b] hover:bg-slate-100 dark:hover:bg-[#23242b] text-[11px] font-semibold text-slate-700 dark:text-[#f4f2f0] whitespace-nowrap"
+                            className="min-h-[32px] px-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0f131c] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-[11px] font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap"
                           >
                             {t(lang, 'clearCacheBtn')}
                           </button>
                         </div>
                       </div>
                       {cacheNotice && (
-                        <p className="text-[11px] font-medium text-emerald-600 dark:text-[#d2f885]">
+                        <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                           ✓ {cacheNotice}
                         </p>
                       )}
                     </div>
                   </div>
+                  </div>
+                  )}
 
+                  {settingsSection === 'privacy' && (
+                  <div className="space-y-4">
                   {/* Privacy & Chat Behavior */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-[#a6a4ad]">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t(lang, 'privacySection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3.5">
+                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3.5">
                       {/* Show / Hide Gmail */}
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <Mail
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
-                              showGmail ? 'text-[#4d7c0f] dark:text-[#d2f885]' : 'text-slate-400'
+                              showGmail ? 'text-[var(--looply-accent-text)]' : 'text-slate-400'
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'showGmailLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
                               {t(lang, 'showGmailHint')}
                             </div>
                           </div>
@@ -1691,23 +2582,23 @@ export const ProfileModal: React.FC<Props> = ({
                       </div>
 
                       {/* Online & Last Seen Audience Control */}
-                      <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] space-y-2">
+                      <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2">
                         <div className="flex items-start gap-2.5">
                           {onlineVisibility !== 'nobody' ? (
-                            <Eye className="w-4 h-4 text-emerald-600 dark:text-[#d2f885] mt-0.5 shrink-0" />
+                            <Eye className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
                           ) : (
                             <EyeOff className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
                           )}
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'onlineVisibilityLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
                               {t(lang, 'onlineVisibilityHint')}
                             </div>
                           </div>
                         </div>
-                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0e0f13] border border-slate-200 dark:border-[#24252c]">
+                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
                           {(
                             [
                               { id: 'everyone' as const, label: t(lang, 'visEveryone') },
@@ -1721,8 +2612,8 @@ export const ProfileModal: React.FC<Props> = ({
                               onClick={() => setOnlineVisibility(opt.id)}
                               className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
                                 onlineVisibility === opt.id
-                                  ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] shadow-sm'
-                                  : 'text-slate-600 dark:text-[#96949c] hover:text-slate-900 dark:hover:text-[#f4f2f0]'
+                                  ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                               }`}
                             >
                               {opt.label}
@@ -1731,18 +2622,18 @@ export const ProfileModal: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
+                      <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <CheckCheck
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
-                              readReceiptsEnabled ? 'text-emerald-600 dark:text-[#d2f885]' : 'text-slate-400'
+                              readReceiptsEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'readReceiptsLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
                               {t(lang, 'readReceiptsHint')}
                             </div>
                           </div>
@@ -1754,18 +2645,18 @@ export const ProfileModal: React.FC<Props> = ({
                         />
                       </div>
 
-                      <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
+                      <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <Search
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
-                              searchable ? 'text-[#4d7c0f] dark:text-[#d2f885]' : 'text-slate-400'
+                              searchable ? 'text-[var(--looply-accent-text)]' : 'text-slate-400'
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'searchableLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
                               {t(lang, 'searchableHint')}
                             </div>
                           </div>
@@ -1776,49 +2667,30 @@ export const ProfileModal: React.FC<Props> = ({
                           label={t(lang, 'searchableLabel')}
                         />
                       </div>
-
-                      <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <CornerDownLeft className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] mt-0.5 shrink-0" />
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
-                              {t(lang, 'enterToSendLabel')}
-                            </div>
-                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
-                              {t(lang, 'enterToSendHint')}
-                            </div>
-                          </div>
-                        </div>
-                        <AnimatedSwitch
-                          checked={enterToSend}
-                          onToggle={() => onToggleEnterToSend(!enterToSend)}
-                          label={t(lang, 'enterToSendLabel')}
-                        />
-                      </div>
                     </div>
                   </div>
 
                   {/* Security & App Lock (4-Digit PIN) */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-[#a6a4ad]">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t(lang, 'securitySectionTitle')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
+                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <KeyRound
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
                               appLockConfig?.enabled
-                                ? 'text-emerald-600 dark:text-[#d2f885]'
+                                ? 'text-emerald-600 dark:text-emerald-400'
                                 : 'text-slate-400'
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 dark:text-[#f4f2f0]">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                               {t(lang, 'appLockLabel')}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-xs text-slate-500 dark:text-slate-400">
                               {t(lang, 'appLockHint')}
                             </div>
                           </div>
@@ -1830,7 +2702,7 @@ export const ProfileModal: React.FC<Props> = ({
                               setShowPinEditor(true);
                               setPinError('');
                             }}
-                            className="min-h-[34px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                            className="min-h-[34px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                           >
                             {t(lang, 'appLockSetBtn')}
                           </button>
@@ -1838,7 +2710,7 @@ export const ProfileModal: React.FC<Props> = ({
                       </div>
 
                       {appLockConfig?.enabled && !showPinEditor && (
-                        <div className="space-y-2.5 pt-2.5 border-t border-slate-200 dark:border-[#2b2c33]">
+                        <div className="space-y-2.5 pt-2.5 border-t border-slate-200/80 dark:border-white/[0.08]">
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -1846,7 +2718,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 onClose();
                                 onLockAppNow();
                               }}
-                              className="min-h-[36px] px-3 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                              className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                             >
                               <Lock className="w-3.5 h-3.5" />
                               <span>{t(lang, 'appLockNowBtn')}</span>
@@ -1858,21 +2730,21 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinDraft('');
                                 setPinError('');
                               }}
-                              className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-[#2f3038] bg-white dark:bg-[#15161b] text-slate-700 dark:text-[#f4f2f0] hover:bg-slate-100 dark:hover:bg-[#23242b] text-xs font-semibold whitespace-nowrap"
+                              className="min-h-[36px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0f131c] text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs font-semibold whitespace-nowrap"
                             >
                               {t(lang, 'appLockChangeBtn')}
                             </button>
                             <button
                               type="button"
                               onClick={handleDisablePin}
-                              className="min-h-[36px] px-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 text-red-600 dark:text-red-400 hover:bg-red-100 text-xs font-semibold whitespace-nowrap"
+                              className="min-h-[36px] px-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 text-xs font-semibold whitespace-nowrap"
                             >
                               {t(lang, 'appLockDisableBtn')}
                             </button>
                           </div>
 
                           <div className="space-y-1.5">
-                            <div className="text-[11px] font-medium text-slate-500 dark:text-[#a6a4ad]">
+                            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                               {t(lang, 'appLockAutoDelayLabel')}
                             </div>
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
@@ -1890,8 +2762,8 @@ export const ProfileModal: React.FC<Props> = ({
                                   onClick={() => handleDelayChange(opt.val)}
                                   className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
                                     autoLockMinutes === opt.val
-                                      ? 'bg-[#3f6212] dark:bg-[#d2f885] text-white dark:text-[#1d2814] border-[#3f6212] dark:border-[#d2f885]'
-                                      : 'bg-white dark:bg-[#15161b] border-slate-200 dark:border-[#2b2c33] text-slate-600 dark:text-[#c7c5cc]'
+                                      ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] border-[var(--looply-accent)]'
+                                      : 'bg-white dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] text-slate-600 dark:text-slate-300'
                                   }`}
                                 >
                                   {t(lang, opt.key)}
@@ -1903,8 +2775,8 @@ export const ProfileModal: React.FC<Props> = ({
                       )}
 
                       {showPinEditor && (
-                        <div className="space-y-2.5 pt-2.5 border-t border-slate-200 dark:border-[#2b2c33]">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0]">
+                        <div className="space-y-2.5 pt-2.5 border-t border-slate-200/80 dark:border-white/[0.08]">
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                             {t(lang, 'enterNewPinTitle')}
                           </div>
                           <div className="flex items-center gap-2">
@@ -1918,13 +2790,13 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinError('');
                               }}
                               placeholder={t(lang, 'confirmNewPinPlaceholder')}
-                              className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33] text-sm font-mono-tabular tracking-widest text-slate-900 dark:text-[#f4f2f0] focus:outline-none focus:ring-2 focus:ring-[#4d7c0f] dark:focus:ring-[#d2f885]/50"
+                              className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] text-sm font-mono-tabular tracking-widest text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                             />
                             <button
                               type="button"
                               disabled={pinSaving || pinDraft.length !== 4}
                               onClick={() => void handleSavePin()}
-                              className="min-h-[40px] px-3.5 rounded-xl bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] disabled:opacity-45 text-white dark:text-[#1d2814] text-xs font-semibold whitespace-nowrap shrink-0"
+                              className="min-h-[40px] px-3.5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 text-[var(--looply-accent-fg)] text-xs font-semibold whitespace-nowrap shrink-0"
                             >
                               {pinSaving ? t(lang, 'saving') : t(lang, 'savePinBtn')}
                             </button>
@@ -1935,13 +2807,13 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinDraft('');
                                 setPinError('');
                               }}
-                              className="min-h-[40px] px-2.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-[#a6a4ad]"
+                              className="min-h-[40px] px-2.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-slate-400"
                             >
                               {t(lang, 'cancel')}
                             </button>
                           </div>
                           {pinError && (
-                            <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                            <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
                               {pinError}
                             </p>
                           )}
@@ -1956,9 +2828,9 @@ export const ProfileModal: React.FC<Props> = ({
                       {t(lang, 'blockedUsersTitle')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-2">
+                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-2">
                       {blockedUids.length === 0 ? (
-                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-[#a6a4ad]">
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                           <Ban className="w-4 h-4 shrink-0 text-slate-400" />
                           <span>{t(lang, 'noBlockedUsers')}</span>
                         </div>
@@ -1969,21 +2841,21 @@ export const ProfileModal: React.FC<Props> = ({
                             return (
                               <div
                                 key={bUid}
-                                className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33]"
+                                className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08]"
                               >
                                 <div className="flex items-center gap-2 min-w-0">
                                   <UserAvatar
                                     name={prof?.displayName || 'User'}
                                     photoUrl={prof?.photoUrl}
                                     size="sm"
-                                    ringColorClass="ring-white dark:ring-[#15161b]"
+                                    ringColorClass="ring-white dark:ring-[#0f131c]"
                                   />
                                   <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-slate-900 dark:text-[#f4f2f0] truncate">
+                                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                                       {prof?.displayName || `${bUid.slice(0, 10)}...`}
                                     </div>
                                     {prof?.maskedEmail && (
-                                      <div className="text-[10px] text-slate-500 dark:text-[#a6a4ad] truncate font-mono-tabular">
+                                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono-tabular">
                                         {prof.maskedEmail}
                                       </div>
                                     )}
@@ -2000,7 +2872,7 @@ export const ProfileModal: React.FC<Props> = ({
                                       setUnblockingUid(null);
                                     }
                                   }}
-                                  className="min-h-[34px] px-3 rounded-lg bg-slate-100 dark:bg-[#23242b] hover:bg-slate-200 dark:hover:bg-[#2d2e36] text-xs font-semibold text-slate-700 dark:text-[#f4f2f0] whitespace-nowrap shrink-0"
+                                  className="min-h-[34px] px-3 rounded-lg bg-slate-100 dark:bg-[#181e2c] hover:bg-slate-200/80 dark:hover:bg-[#1f2738] text-xs font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap shrink-0"
                                 >
                                   {unblockingUid === bUid ? (
                                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2018,41 +2890,41 @@ export const ProfileModal: React.FC<Props> = ({
 
                   {/* Legal & Privacy Policy Link */}
                   <div className="space-y-2.5">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-[#a6a4ad]">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t(lang, 'legalSectionTitle')}
                     </div>
 
                     {(() => {
                       const privacyUrl = `${getPublicAppOrigin()}/?policy=privacy`;
                       return (
-                        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-2.5">
+                        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
                           <div className="flex items-start justify-between gap-2.5">
                             <div className="flex items-start gap-2.5 min-w-0">
-                              <span className="w-8 h-8 rounded-xl bg-lime-600/12 dark:bg-[#d2f885]/15 text-[#4d7c0f] dark:text-[#d2f885] flex items-center justify-center shrink-0">
+                              <span className="w-8 h-8 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                                 <ShieldCheck className="w-4 h-4" />
                               </span>
                               <div className="min-w-0">
-                                <div className="text-sm font-semibold text-slate-900 dark:text-[#f4f2f0]">
+                                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                                   {t(lang, 'privacyPolicyLinkTitle')}
                                 </div>
-                                <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad]">
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                   {t(lang, 'privacyPolicyLinkDesc')}
                                 </p>
                               </div>
                             </div>
-                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-[#d2f885] text-[10px] font-semibold whitespace-nowrap shrink-0">
+                            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold whitespace-nowrap shrink-0">
                               {t(lang, 'encryptionActiveBadge')}
                             </span>
                           </div>
 
-                          <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2b2c33]">
+                          <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
                             <a
                               href={privacyUrl}
                               onClick={(e) => {
                                 e.preventDefault();
                                 onOpenLegalModal('privacy');
                               }}
-                              className="flex-1 min-w-0 text-[11px] font-mono-tabular text-[#4d7c0f] dark:text-[#d2f885] hover:underline truncate"
+                              className="flex-1 min-w-0 text-[11px] font-mono-tabular text-[var(--looply-accent-text)] hover:underline truncate"
                             >
                               {privacyUrl}
                             </a>
@@ -2063,7 +2935,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 setCopiedPrivacyUrl(true);
                                 window.setTimeout(() => setCopiedPrivacyUrl(false), 1800);
                               }}
-                              className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#23242b] text-[11px] font-semibold text-slate-700 dark:text-[#f4f2f0] flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="min-h-[30px] px-2.5 rounded-lg border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               {copiedPrivacyUrl ? (
                                 <>
@@ -2080,7 +2952,7 @@ export const ProfileModal: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => onOpenLegalModal('privacy')}
-                              className="min-h-[30px] px-2.5 rounded-lg bg-[#3f6212] hover:bg-[#365314] dark:bg-[#d2f885] dark:hover:bg-[#e1ff9f] text-white dark:text-[#1d2814] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="min-h-[30px] px-2.5 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               <ExternalLink className="w-3 h-3" />
                               <span>{t(lang, 'openPrivacyPolicyBtn')}</span>
@@ -2105,10 +2977,10 @@ export const ProfileModal: React.FC<Props> = ({
                             key={item.id}
                             type="button"
                             onClick={() => onOpenLegalModal(item.id)}
-                            className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] hover:border-[#4d7c0f] dark:hover:border-[#d2f885]/50 text-left flex items-center gap-2 transition-colors"
+                            className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)] text-left flex items-center gap-2 transition-colors"
                           >
-                            <Icon className="w-4 h-4 text-[#4d7c0f] dark:text-[#d2f885] shrink-0" />
-                            <span className="text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] leading-tight line-clamp-2">
+                            <Icon className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
+                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-tight line-clamp-2">
                               {item.label}
                             </span>
                           </button>
@@ -2116,6 +2988,10 @@ export const ProfileModal: React.FC<Props> = ({
                       })}
                     </div>
                   </div>
+                  </div>
+                  )}
+                    </>
+                  )}
                 </motion.div>
               )}
 
@@ -2128,54 +3004,75 @@ export const ProfileModal: React.FC<Props> = ({
                   transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                   className="space-y-4"
                 >
-                  <div className="p-4 rounded-2xl bg-lime-50/70 dark:bg-[#23261d]/75 border border-lime-200 dark:border-[#3c422c] flex items-start gap-3">
-                    <ShieldCheck className="w-5 h-5 text-[#4d7c0f] dark:text-[#d2f885] shrink-0 mt-0.5" />
-                    <div className="space-y-1 min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-[#f4f2f0] truncate">
+                  <div className="p-4 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] flex items-start gap-3">
+                    <ShieldCheck className="w-5 h-5 text-[var(--looply-accent-text)] shrink-0 mt-0.5" />
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                          {t(lang, 'signedInAsLabel')}:
+                        </span>
+                        {isTabIsolated && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                            {t(lang, 'tabIsolatedActiveBadge')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                         {privateInfo.email}
                       </div>
-                      <p className="text-xs text-slate-600 dark:text-[#a6a4ad] leading-relaxed">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                         {t(lang, 'unifiedChatNote')}
                       </p>
+                      <div className="pt-1.5 flex flex-wrap items-center gap-2">
+                        <a
+                          href={buildIsolatedTabUrl()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[34px] px-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.1] hover:border-[var(--looply-accent-border)] text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
+                          <span>{t(lang, 'openSecondAccountTabBtn')}</span>
+                        </a>
+                      </div>
                     </div>
                   </div>
 
                   {/* Account Security Status & Policy Compliance */}
-                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] space-y-3">
+                  <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-900 dark:text-[#f4f2f0]">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
                         {t(lang, 'securityStatusCardTitle')}
                       </span>
                       <button
                         type="button"
                         onClick={() => onOpenLegalModal('security')}
-                        className="text-[11px] font-semibold text-[#4d7c0f] dark:text-[#d2f885] hover:underline flex items-center gap-1"
+                        className="text-[11px] font-semibold text-[var(--looply-accent-text)] hover:underline flex items-center gap-1"
                       >
                         <FileCheck2 className="w-3.5 h-3.5" />
                         <span>v{CURRENT_POLICY_VERSION}</span>
                       </button>
                     </div>
                     <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-[#d2f885]">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-400">
                         <Check className="w-3.5 h-3.5" />
                         {t(lang, 'verifiedGoogleBadge')}
                       </span>
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-lime-500/12 text-[#4d7c0f] dark:text-[#d2f885]">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)]">
                         <Lock className="w-3.5 h-3.5" />
                         {t(lang, 'encryptionActiveBadge')}
                       </span>
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-[#2a2b34] text-slate-700 dark:text-[#f4f2f0]">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-[#181e2c] text-slate-700 dark:text-slate-200">
                         <ShieldCheck className="w-3.5 h-3.5" />
                         {t(lang, 'strictIsolationBadge')}
                       </span>
                       {privateInfo.ageVerified18Plus && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-[#d2f885]">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-400">
                           <Check className="w-3.5 h-3.5" />
                           {t(lang, 'ageVerifiedBadge')}
                         </span>
                       )}
                       {privateInfo.acceptedPolicyVersion === CURRENT_POLICY_VERSION && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-[#2a2b34] text-slate-700 dark:text-[#c7c5cc]">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-[#181e2c] text-slate-700 dark:text-slate-300">
                           <FileCheck2 className="w-3.5 h-3.5" />
                           {t(lang, 'policyAcceptedBadge')}
                         </span>
@@ -2184,44 +3081,60 @@ export const ProfileModal: React.FC<Props> = ({
                   </div>
 
                   {/* Export My Data (JSON) */}
-                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1b1c22]/85 border border-slate-200 dark:border-[#2b2c33] flex items-center justify-between gap-3">
+                  <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-[#f4f2f0]">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                         {t(lang, 'exportDataBtn')}
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-[#a6a4ad] mt-0.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {t(lang, 'exportDataHint')}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={onExportData}
-                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#15161b] border border-slate-200 dark:border-[#2f3038] hover:bg-slate-100 dark:hover:bg-[#23242b] text-xs font-semibold text-slate-800 dark:text-[#f4f2f0] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
                     >
-                      <Download className="w-3.5 h-3.5 text-[#4d7c0f] dark:text-[#d2f885]" />
+                      <Download className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                       <span>JSON</span>
                     </button>
                   </div>
 
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.98 }}
-                    onClick={onSignOut}
-                    className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-[#2f3038] bg-slate-50 dark:bg-[#1b1c22] hover:bg-slate-100 dark:hover:bg-[#23242b] text-sm font-medium text-slate-800 dark:text-[#f4f2f0] flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    {t(lang, 'signOut')}
-                  </motion.button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {onSwitchAccount && (
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.98 }}
+                        onClick={onSwitchAccount}
+                        className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-xs"
+                      >
+                        <UserPlus className="w-4 h-4 shrink-0" />
+                        <span>{t(lang, 'switchAccountBtn')}</span>
+                      </motion.button>
+                    )}
+
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.98 }}
+                      onClick={onSignOut}
+                      className={`${
+                        onSwitchAccount ? '' : 'sm:col-span-2'
+                      } w-full min-h-[44px] px-4 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 transition-colors`}
+                    >
+                      <LogOut className="w-4 h-4 shrink-0" />
+                      <span>{t(lang, 'signOut')}</span>
+                    </motion.button>
+                  </div>
 
                   {/* Delete Account Danger Zone */}
-                  <div className="pt-3 border-t border-slate-200 dark:border-[#2b2c33] space-y-2">
+                  <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2">
                     {confirmDeleteAccount ? (
                       <motion.div
                         initial={{ opacity: 0, y: 4 }}
                         animate={{ opacity: 1, y: 0 }}
-                        className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 space-y-3"
+                        className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 space-y-3"
                       >
-                        <p className="text-xs text-red-700 dark:text-red-300 leading-relaxed">
+                        <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                           {t(lang, 'deleteAccountWarn')}
                         </p>
                         <div className="flex items-center gap-2">
@@ -2229,7 +3142,7 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={deletingAccount}
                             onClick={() => setConfirmDeleteAccount(false)}
-                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-[#2f3038] bg-white dark:bg-[#15161b] text-xs font-medium text-slate-700 dark:text-[#c7c5cc]"
+                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0f131c] text-xs font-medium text-slate-700 dark:text-slate-300"
                           >
                             {t(lang, 'cancel')}
                           </button>
@@ -2237,7 +3150,7 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={deletingAccount}
                             onClick={handleDeleteAccountClick}
-                            className="flex-1 min-h-[38px] px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                            className="flex-1 min-h-[38px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
                           >
                             {deletingAccount ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2253,7 +3166,7 @@ export const ProfileModal: React.FC<Props> = ({
                         type="button"
                         whileTap={{ scale: 0.98 }}
                         onClick={handleDeleteAccountClick}
-                        className="w-full min-h-[44px] px-4 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/50 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center justify-center gap-2 transition-colors"
+                        className="w-full min-h-[44px] px-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-xs font-semibold text-rose-600 dark:text-rose-400 flex items-center justify-center gap-2 transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
                         {t(lang, 'deleteAccount')}
@@ -2265,19 +3178,21 @@ export const ProfileModal: React.FC<Props> = ({
             </AnimatePresence>
 
             {error && (
-              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-700 dark:text-rose-300">
                 {error}
               </div>
             )}
           </div>
 
           {/* Sticky Footer Save Action */}
-          {activeTab !== 'account' && (
-            <div className="px-6 py-4 border-t border-slate-200 dark:border-[#24252c] bg-white/95 dark:bg-[#15161b]/95 flex items-center justify-between gap-3 shrink-0">
+          {(activeTab === 'profile' ||
+            (activeTab === 'settings' &&
+              (settingsSection === 'theme' || settingsSection === 'privacy'))) && (
+            <div className="px-6 py-4 border-t border-slate-200/80 dark:border-white/[0.08] bg-white/95 dark:bg-[#0f131c]/95 flex items-center justify-between gap-3 shrink-0">
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-[#2f3038] text-xs font-medium text-slate-700 dark:text-[#c7c5cc] hover:bg-slate-50 dark:hover:bg-[#23242b]"
+                className="min-h-[42px] px-4 rounded-xl border border-slate-200/80 dark:border-white/[0.08] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#181e2c]"
               >
                 {t(lang, 'cancel')}
               </button>
@@ -2327,6 +3242,15 @@ export const ProfileModal: React.FC<Props> = ({
           await handleAvatarFileOrCamera(croppedBlob);
         }}
         onCancel={() => setPendingCropBlob(null)}
+      />
+
+      <VersionSyncOverlay
+        open={versionSyncOpen}
+        lang={lang}
+        progress={versionSyncProgress}
+        onRetry={() => void handleStartNewVersionSync(false)}
+        onForceRefresh={() => void handleStartNewVersionSync(true)}
+        onClose={() => setVersionSyncOpen(false)}
       />
     </div>
   );

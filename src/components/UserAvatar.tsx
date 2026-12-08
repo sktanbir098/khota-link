@@ -63,7 +63,7 @@ export const UserAvatar: React.FC<Props> = ({
   hasUnread = false,
   presenceTitle,
   className = '',
-  ringColorClass = 'ring-white dark:ring-slate-950',
+  ringColorClass = 'ring-white dark:ring-[#080a0f]',
 }) => {
   const [imgError, setImgError] = useState(false);
 
@@ -90,7 +90,7 @@ export const UserAvatar: React.FC<Props> = ({
             repeat: Infinity,
             ease: 'easeInOut',
           }}
-          className={`pointer-events-none absolute ${sz.ringInset} rounded-full border-2 border-emerald-500 dark:border-[#d2f885]`}
+          className={`pointer-events-none absolute ${sz.ringInset} rounded-full border-2 border-emerald-500 dark:border-emerald-400`}
         />
       )}
 
@@ -98,8 +98,8 @@ export const UserAvatar: React.FC<Props> = ({
       <div
         className={`relative w-full h-full rounded-full overflow-hidden flex items-center justify-center font-bold ${sz.text} ${
           isOnline === true
-            ? 'ring-2 ring-emerald-500 dark:ring-[#d2f885] bg-emerald-500/10 dark:bg-[#d2f885]/12 text-emerald-700 dark:text-[#d2f885]'
-            : 'bg-slate-900/10 dark:bg-[#292a31] text-slate-700 dark:text-[#d2f885] border border-slate-200/80 dark:border-white/10'
+            ? 'ring-2 ring-emerald-500 dark:ring-emerald-400 bg-emerald-500/12 dark:bg-emerald-400/15 text-emerald-700 dark:text-emerald-300'
+            : 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border border-slate-200/80 dark:border-white/[0.1]'
         }`}
       >
         {showImage ? (
@@ -115,13 +115,13 @@ export const UserAvatar: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Online (Sage-Lime/Green) / Offline (Red) Status Dot */}
+      {/* Online (Emerald) / Offline (Rose) Status Dot */}
       {isOnline !== undefined && (
         <span
           title={presenceTitle}
           aria-label={presenceTitle}
           className={`absolute bottom-0 right-0 ${sz.dot} rounded-full ring-2 ${ringColorClass} ${
-            isOnline ? 'bg-emerald-500 dark:bg-[#d2f885]' : 'bg-rose-500'
+            isOnline ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-rose-500'
           }`}
         />
       )}

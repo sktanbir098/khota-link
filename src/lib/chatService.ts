@@ -326,7 +326,7 @@ export async function ensureUserProfile(
     options.birthYear <= 2030
       ? options.birthYear
       : undefined;
-  const shouldMarkAgeVerified = options?.ageVerified18Plus === true && validBirthYear !== undefined;
+  const shouldMarkAgeVerified = options?.ageVerified18Plus === true;
 
   if (!existingPrivate) {
     needsFreshRead = true;
@@ -342,7 +342,7 @@ export async function ensureUserProfile(
       ...(shouldMarkAgeVerified
         ? {
             ageVerified18Plus: true,
-            birthYear: validBirthYear,
+            ...(validBirthYear !== undefined ? { birthYear: validBirthYear } : {}),
             ageVerifiedAt: serverTimestamp(),
           }
         : {}),
@@ -364,7 +364,9 @@ export async function ensureUserProfile(
     }
     if (shouldMarkAgeVerified && existingPrivate.ageVerified18Plus !== true) {
       privUpdates.ageVerified18Plus = true;
-      privUpdates.birthYear = validBirthYear;
+      if (validBirthYear !== undefined) {
+        privUpdates.birthYear = validBirthYear;
+      }
       if (!existingPrivate.ageVerifiedAt) {
         privUpdates.ageVerifiedAt = serverTimestamp();
       }
@@ -378,7 +380,10 @@ export async function ensureUserProfile(
         ...(privUpdates.phoneNumber !== undefined ? { phoneNumber: String(privUpdates.phoneNumber) } : {}),
         ...(privUpdates.language ? { language: privUpdates.language as AppLanguage } : {}),
         ...(privUpdates.ageVerified18Plus === true
-          ? { ageVerified18Plus: true, birthYear: validBirthYear }
+          ? {
+              ageVerified18Plus: true,
+              ...(validBirthYear !== undefined ? { birthYear: validBirthYear } : {}),
+            }
           : {}),
       };
     }
@@ -529,18 +534,21 @@ export async function ensureUserProfile(
 
 export async function saveAgeVerification(params: {
   uid: string;
-  birthYear: number;
+  birthYear?: number;
 }): Promise<void> {
   if (!params.uid || !LIMITS.ID_PATTERN.test(params.uid)) return;
-  const year = Math.trunc(params.birthYear);
-  if (year < 1900 || year > 2030) {
+  const year =
+    typeof params.birthYear === 'number' && Number.isFinite(params.birthYear)
+      ? Math.trunc(params.birthYear)
+      : undefined;
+  if (year !== undefined && (year < 1900 || year > 2030)) {
     throw new Error('Invalid birth year.');
   }
   const privateRef = doc(db, 'users', params.uid, 'private', 'info');
   try {
     await updateDoc(privateRef, {
       ageVerified18Plus: true,
-      birthYear: year,
+      ...(year !== undefined ? { birthYear: year } : {}),
       ageVerifiedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1875,7 +1883,10 @@ export async function claimPendingEmailChats(params: {
   user: User;
   currentUser: UserPublicProfile;
 }): Promise<number> {
-  const rawEmail = params.user.email || '';
+  const rawEmail =
+    params.user.email ||
+    params.user.providerData?.find((p) => Boolean(p?.email))?.email ||
+    '';
   if (!rawEmail) return 0;
 
   const targetHash = await sha256Hex(normalizeEmail(rawEmail));
@@ -2082,7 +2093,7 @@ export async function sendChatMessage(params: {
     : attachmentType === 'image'
     ? `Photo: ${attachmentName}`
     : attachmentMime.startsWith('audio/')
-    ? `🎤 ${attachmentName}`
+    ? `〰 ${attachmentName}`
     : `File: ${attachmentName}`;
 
   const batch = writeBatch(db);
@@ -2298,7 +2309,7 @@ function formatMessagePreviewForChat(msg?: ChatMessage | null): string {
     return sanitizeStr(`Photo: ${msg.attachmentName || 'image'}`, LIMITS.LAST_MESSAGE_MAX);
   }
   if (msg.attachmentMime?.startsWith('audio/')) {
-    return sanitizeStr(`🎤 ${msg.attachmentName || 'Voice'}`, LIMITS.LAST_MESSAGE_MAX);
+    return sanitizeStr(`〰 ${msg.attachmentName || 'Voice'}`, LIMITS.LAST_MESSAGE_MAX);
   }
   if (msg.attachmentType === 'file') {
     return sanitizeStr(`File: ${msg.attachmentName || 'file'}`, LIMITS.LAST_MESSAGE_MAX);
@@ -2364,14 +2375,16 @@ export async function deleteChatRoom(params: {
       refsToDelete.push(msgDoc.ref);
     }
 
-    const [reactSnap, typingSnap, emailSnap] = await Promise.all([
+    const [reactSnap, typingSnap, emailSnap, pushTokenSnap] = await Promise.all([
       getDocs(collection(db, 'chats', chatId, 'reactions')),
       getDocs(collection(db, 'chats', chatId, 'typing')),
       getDocs(collection(db, 'chats', chatId, 'participant_emails')),
+      getDocs(collection(db, 'chats', chatId, 'push_tokens')),
     ]);
     reactSnap.docs.forEach((r) => refsToDelete.push(r.ref));
     typingSnap.docs.forEach((t) => refsToDelete.push(t.ref));
     emailSnap.docs.forEach((em) => refsToDelete.push(em.ref));
+    pushTokenSnap.docs.forEach((pt) => refsToDelete.push(pt.ref));
 
     await deleteDocRefsInBatches(refsToDelete);
 
@@ -2782,4 +2795,151 @@ export async function fetchAllChatParticipantEmails(
   void results;
   return out;
 }
+
+const PUSH_DEVICE_ID_STORAGE = 'kl_push_device_id_v1';
+const PUSH_SYNCED_CHATS_STORAGE = 'kl_push_synced_chats_v1_';
+const syncedPushTokenByChat = new Map<string, string>();
+
+export function getOrCreatePushDeviceId(): string {
+  if (typeof window === 'undefined') return 'web_default';
+  try {
+    const existing = localStorage.getItem(PUSH_DEVICE_ID_STORAGE) || '';
+    if (existing && /^[a-zA-Z0-9_-]{4,24}$/.test(existing)) {
+      return existing;
+    }
+    const created = `d_${makeRandomCode(8)}`;
+    localStorage.setItem(PUSH_DEVICE_ID_STORAGE, created);
+    return created;
+  } catch {
+    return 'web_default';
+  }
+}
+
+export async function syncMyChatPushTokens(params: {
+  chatIds: string[];
+  uid: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  platform: string;
+  force?: boolean;
+}): Promise<number> {
+  if (!params.uid || !LIMITS.ID_PATTERN.test(params.uid)) return 0;
+  const endpoint = params.endpoint.trim();
+  const p256dh = params.p256dh.trim();
+  const auth = params.auth.trim();
+  const platform = sanitizeStr(params.platform || 'web', 40) || 'web';
+  if (
+    !endpoint.startsWith('https://') ||
+    endpoint.length < 10 ||
+    endpoint.length > 800 ||
+    p256dh.length < 16 ||
+    p256dh.length > 300 ||
+    auth.length < 8 ||
+    auth.length > 200
+  ) {
+    return 0;
+  }
+
+  const deviceId = getOrCreatePushDeviceId();
+  const tokenId = `${params.uid}_${deviceId}`.slice(0, LIMITS.ID_MAX);
+  if (!LIMITS.ID_PATTERN.test(tokenId)) return 0;
+
+  const sig = `${tokenId}|${endpoint}|${p256dh}|${auth}|${platform}`;
+  const validChatIds = Array.from(
+    new Set(params.chatIds.filter((id) => Boolean(id) && LIMITS.ID_PATTERN.test(id)))
+  );
+  if (validChatIds.length === 0) return 0;
+
+  let persistedSig = '';
+  let persistedChatIds = new Set<string>();
+  if (typeof window !== 'undefined' && !params.force) {
+    try {
+      const raw = localStorage.getItem(`${PUSH_SYNCED_CHATS_STORAGE}${params.uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sig?: string; chatIds?: string[] };
+        if (parsed.sig === sig && Array.isArray(parsed.chatIds)) {
+          persistedSig = parsed.sig;
+          persistedChatIds = new Set(parsed.chatIds);
+        }
+      }
+    } catch {
+      // Ignore parse failure
+    }
+  }
+
+  const pendingChatIds = validChatIds.filter((chatId) => {
+    const key = `${chatId}:${tokenId}`;
+    if (!params.force && syncedPushTokenByChat.get(key) === sig) return false;
+    if (!params.force && persistedSig === sig && persistedChatIds.has(chatId)) {
+      syncedPushTokenByChat.set(key, sig);
+      return false;
+    }
+    return true;
+  });
+
+  if (pendingChatIds.length === 0) return 0;
+
+  let written = 0;
+  for (let i = 0; i < pendingChatIds.length; i += 20) {
+    const slice = pendingChatIds.slice(i, i + 20);
+    await Promise.allSettled(
+      slice.map(async (chatId) => {
+        await setDoc(doc(db, 'chats', chatId, 'push_tokens', tokenId), {
+          id: tokenId,
+          uid: params.uid,
+          endpoint,
+          p256dh,
+          auth,
+          platform,
+          updatedAt: serverTimestamp(),
+        });
+        syncedPushTokenByChat.set(`${chatId}:${tokenId}`, sig);
+        persistedChatIds.add(chatId);
+        written += 1;
+      })
+    );
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(
+        `${PUSH_SYNCED_CHATS_STORAGE}${params.uid}`,
+        JSON.stringify({ sig, chatIds: Array.from(persistedChatIds).slice(-200) })
+      );
+    } catch {
+      // Ignore storage quota failure
+    }
+  }
+
+  return written;
+}
+
+export async function removeMyChatPushTokens(params: {
+  chatIds: string[];
+  uid: string;
+}): Promise<void> {
+  if (!params.uid || !LIMITS.ID_PATTERN.test(params.uid)) return;
+  const deviceId = getOrCreatePushDeviceId();
+  const tokenId = `${params.uid}_${deviceId}`.slice(0, LIMITS.ID_MAX);
+  if (!LIMITS.ID_PATTERN.test(tokenId)) return;
+
+  const validChatIds = Array.from(
+    new Set(params.chatIds.filter((id) => Boolean(id) && LIMITS.ID_PATTERN.test(id)))
+  );
+  await Promise.allSettled(
+    validChatIds.map(async (chatId) => {
+      await deleteDoc(doc(db, 'chats', chatId, 'push_tokens', tokenId));
+      syncedPushTokenByChat.delete(`${chatId}:${tokenId}`);
+    })
+  );
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(`${PUSH_SYNCED_CHATS_STORAGE}${params.uid}`);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
 

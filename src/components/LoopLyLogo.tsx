@@ -128,7 +128,7 @@ export const LaunchSplash: React.FC<{ visible: boolean; onDismiss?: () => void }
         transition={{ duration: 0.28, ease: EASE_FLUID }}
         onClick={onDismiss}
         role="presentation"
-        className="fixed inset-0 z-[120] flex flex-col items-center justify-center bg-[#f3f4f0] dark:bg-[#0c0d10] p-6 select-none"
+        className="fixed inset-0 z-[120] flex flex-col items-center justify-center bg-[#f6f8fc] dark:bg-[#080a0f] p-6 select-none"
       >
         <LoopLyLogo variant="splash" />
       </motion.div>
@@ -163,7 +163,7 @@ export const LoopLyLogo: React.FC<Props> = ({
               initial={shouldReduceMotion ? false : { scale: 0.85, opacity: 0 }}
               animate={{ scale: [0.92, 1.14, 1], opacity: [0, 0.24, 0.14] }}
               transition={{ duration: 0.8, ease: 'easeOut' }}
-              className="absolute inset-0 rounded-2xl bg-[#d2f885]/25 dark:bg-[#d2f885]/20"
+              className="absolute inset-0 rounded-2xl bg-[var(--looply-accent-soft)] blur-[2px]"
             />
 
             <motion.div
@@ -173,7 +173,7 @@ export const LoopLyLogo: React.FC<Props> = ({
               transition={{ duration: 0.44, ease: EASE_FLUID }}
               className={`relative ${
                 isSplash ? 'w-15 h-15 rounded-[19px]' : 'w-13 h-13 rounded-2xl'
-              } bg-[#15161b] dark:bg-[#191a1f] border border-slate-800/80 dark:border-white/15 shadow-xl shadow-black/25 dark:shadow-black/55 flex items-center justify-center overflow-hidden`}
+              } bg-[#0f141e] dark:bg-[#141924] border border-slate-800/80 dark:border-white/15 shadow-xl shadow-slate-900/20 dark:shadow-black/60 flex items-center justify-center overflow-hidden`}
             >
               <DotLoopMark
                 animated
@@ -199,7 +199,7 @@ export const LoopLyLogo: React.FC<Props> = ({
                   isSplash ? 'text-[32px] sm:text-[36px]' : 'text-[26px] sm:text-[28px]'
                 }`}
               >
-                <span className="text-[#141714] dark:text-[#f4f2f0] inline-flex items-center">
+                <span className="text-slate-900 dark:text-slate-100 inline-flex items-center">
                   <span>L</span>
                   <DotLoopMark
                     animated
@@ -209,7 +209,7 @@ export const LoopLyLogo: React.FC<Props> = ({
                   />
                   <span>op</span>
                 </span>
-                <span className="text-[#3f6212] dark:text-[#d2f885]">Ly</span>
+                <span className="text-[var(--looply-accent-text)]">Ly</span>
               </motion.span>
               <motion.span
                 initial={shouldReduceMotion ? false : { x: -64, opacity: 0 }}
@@ -217,7 +217,7 @@ export const LoopLyLogo: React.FC<Props> = ({
                 transition={{ duration: 0.38, delay: 0.48, ease: EASE_FLUID }}
                 className={`${
                   isSplash ? 'text-xs mt-1.5' : 'text-[11px] mt-1'
-                } font-medium text-slate-500 dark:text-[#a6a4ad] tracking-wide`}
+                } font-medium text-slate-500 dark:text-slate-400 tracking-wide`}
               >
                 Instant · Direct · Secure
               </motion.span>
@@ -236,13 +236,13 @@ export const LoopLyLogo: React.FC<Props> = ({
         transition={{ type: 'spring', stiffness: 420, damping: 22 }}
         className={`w-8 h-8 rounded-xl ${
           iconBgClassName ||
-          'bg-[#15161b] dark:bg-[#191a1f] border border-slate-800/80 dark:border-white/15 shadow-sm'
+          'bg-[#0f141e] dark:bg-[#141924] border border-slate-800/80 dark:border-white/15 shadow-sm'
         } flex items-center justify-center shrink-0`}
       >
         <DotLoopMark tone="icon" className="w-5.5 h-5.5" />
       </motion.span>
       <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap inline-flex items-baseline">
-        <span className="text-[#141714] dark:text-[#f4f2f0] inline-flex items-center">
+        <span className="text-slate-900 dark:text-slate-100 inline-flex items-center">
           <span>L</span>
           <DotLoopMark
             tone="wordmark"
@@ -253,7 +253,7 @@ export const LoopLyLogo: React.FC<Props> = ({
           />
           <span>op</span>
         </span>
-        <span className="text-[#3f6212] dark:text-[#d2f885]">Ly</span>
+        <span className="text-[var(--looply-accent-text)]">Ly</span>
       </span>
     </span>
   );

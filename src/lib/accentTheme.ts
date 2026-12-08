@@ -28,7 +28,7 @@ export const ACCENT_PRESETS: AccentPresetOption[] = [
     labelEn: 'Classic Blue',
     labelBn: 'আগের নীল (Classic)',
     lightHex: '#2563eb',
-    darkHex: '#2563eb',
+    darkHex: '#3b82f6',
     swatchHex: '#2563eb',
   },
   {

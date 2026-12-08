@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Timestamp } from 'firebase/firestore';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AudioLines,
   Check,
   Clock,
   Copy,
@@ -9,7 +10,6 @@ import {
   FileText,
   Info,
   Loader2,
-  Mic,
   Pause,
   PhoneIncoming,
   PhoneMissed,
@@ -161,12 +161,14 @@ const MessageBubbleInner: React.FC<Props> = ({
   );
   const [downloadingFile, setDownloadingFile] = useState(false);
   const [loadingChunkedImage, setLoadingChunkedImage] = useState(false);
+  const [loadingChunkedVideo, setLoadingChunkedVideo] = useState(false);
 
   // Voice message audio player state
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [audioCurrentTime, setAudioCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
+  const [audioSpeed, setAudioSpeed] = useState<1 | 1.5 | 2>(1);
 
   const longPressTimerRef = useRef<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -202,6 +204,7 @@ const MessageBubbleInner: React.FC<Props> = ({
     if ((attachmentType === 'image' || isAudioAttachment || isVideoAttachment) && onResolveAttachment && !resolvedUrl) {
       let cancelled = false;
       if (attachmentType === 'image') setLoadingChunkedImage(true);
+      if (isVideoAttachment) setLoadingChunkedVideo(true);
       onResolveAttachment(id, attachmentData)
         .then((url) => {
           if (!cancelled && url) setResolvedUrl(url);
@@ -210,7 +213,10 @@ const MessageBubbleInner: React.FC<Props> = ({
           // Fallback to manual download/play trigger if preload fails
         })
         .finally(() => {
-          if (!cancelled) setLoadingChunkedImage(false);
+          if (!cancelled) {
+            setLoadingChunkedImage(false);
+            setLoadingChunkedVideo(false);
+          }
         });
       return () => {
         cancelled = true;
@@ -339,6 +345,7 @@ const MessageBubbleInner: React.FC<Props> = ({
     if (audio.src !== url) {
       audio.src = url;
     }
+    audio.playbackRate = audioSpeed;
 
     if (isPlayingAudio) {
       audio.pause();
@@ -351,6 +358,25 @@ const MessageBubbleInner: React.FC<Props> = ({
         setIsPlayingAudio(false);
       }
     }
+  };
+
+  const handleCycleAudioSpeed = () => {
+    const nextSpeed: 1 | 1.5 | 2 = audioSpeed === 1 ? 1.5 : audioSpeed === 1.5 ? 2 : 1;
+    setAudioSpeed(nextSpeed);
+    if (audioRef.current) {
+      audioRef.current.playbackRate = nextSpeed;
+    }
+  };
+
+  const handleSeekAudio = (e: React.MouseEvent<HTMLDivElement>) => {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const nextTime = ratio * audio.duration;
+    audio.currentTime = nextTime;
+    setAudioCurrentTime(nextTime);
   };
 
   const animateArrival = justArrived && !isMe;
@@ -370,7 +396,7 @@ const MessageBubbleInner: React.FC<Props> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: openDirection === 'up' ? 6 : -6, scale: 0.95 }}
             transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-            className={`absolute z-30 w-max max-w-[calc(100vw-32px)] sm:max-w-[360px] p-2.5 rounded-2xl bg-white/95 dark:bg-[#191a1f]/95 backdrop-blur-xl border border-slate-200 dark:border-[#2b2c33] shadow-2xl flex flex-col gap-1.5 ${
+            className={`absolute z-30 w-max max-w-[calc(100vw-32px)] sm:max-w-[360px] p-2.5 rounded-2xl bg-white/95 dark:bg-[#141924]/95 backdrop-blur-2xl border border-slate-200/85 dark:border-white/[0.1] shadow-2xl flex flex-col gap-1.5 ${
               openDirection === 'up' ? 'bottom-full mb-2' : 'top-full mt-2'
             } ${
               isMe
@@ -391,7 +417,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                   whileHover={{ scale: 1.22 }}
                   whileTap={{ scale: 0.88 }}
                   onClick={() => handleSelectEmoji(emoji)}
-                  className="w-8 h-8 rounded-xl hover:bg-slate-100 dark:hover:bg-[#25262c] flex items-center justify-center text-lg transition-colors"
+                  className="w-8 h-8 rounded-xl hover:bg-slate-100 dark:hover:bg-[#1c2333] flex items-center justify-center text-lg transition-colors"
                   aria-label={`React with ${emoji}`}
                 >
                   {emoji}
@@ -407,7 +433,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                 className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors ${
                   showMoreEmojis
                     ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
-                    : 'bg-slate-100 dark:bg-[#25262c] text-slate-600 dark:text-[#a6a4ad] hover:bg-slate-200 dark:hover:bg-[#2e3038]'
+                    : 'bg-slate-100 dark:bg-[#1c2333] text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-[#232c40]'
                 }`}
               >
                 <Plus className={`w-4 h-4 transition-transform duration-200 ${showMoreEmojis ? 'rotate-45' : ''}`} />
@@ -422,7 +448,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
                   transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="overflow-hidden border-t border-slate-100 dark:border-[#2b2c33] pt-1.5"
+                  className="overflow-hidden border-t border-slate-100 dark:border-white/[0.08] pt-1.5"
                 >
                   <div className="grid grid-cols-7 gap-0.5 max-h-36 overflow-y-auto">
                     {EXTRA_REACTION_EMOJIS.map((emoji) => (
@@ -432,7 +458,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                         whileHover={{ scale: 1.18 }}
                         whileTap={{ scale: 0.88 }}
                         onClick={() => handleSelectEmoji(emoji)}
-                        className="w-8 h-8 rounded-xl hover:bg-slate-100 dark:hover:bg-[#25262c] flex items-center justify-center text-lg transition-colors"
+                        className="w-8 h-8 rounded-xl hover:bg-slate-100 dark:hover:bg-[#1c2333] flex items-center justify-center text-lg transition-colors"
                         aria-label={`React with ${emoji}`}
                       >
                         {emoji}
@@ -445,7 +471,7 @@ const MessageBubbleInner: React.FC<Props> = ({
 
             {/* Long-Press Actions: Info, Reply, Copy, Delete */}
             {(onShowInfo || onReply || (onCopy && text) || onDelete) && (
-              <div className="pt-1.5 border-t border-slate-100 dark:border-[#2b2c33] flex items-center gap-1.5 flex-wrap">
+              <div className="pt-1.5 border-t border-slate-100 dark:border-white/[0.08] flex items-center gap-1.5 flex-wrap">
                 {onShowInfo && (
                   <button
                     type="button"
@@ -453,7 +479,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                       setPickerOpen(false);
                       onShowInfo();
                     }}
-                    className="min-h-[36px] px-2.5 rounded-xl bg-slate-100/85 dark:bg-[#25262c] hover:bg-slate-200 dark:hover:bg-[#2e3038] text-slate-700 dark:text-[#f4f2f0] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                    className="min-h-[36px] px-2.5 rounded-xl bg-slate-100/85 dark:bg-[#1c2333] hover:bg-slate-200 dark:hover:bg-[#232c40] text-slate-700 dark:text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                   >
                     <Info className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                     <span>{t(lang, 'msgInfoBtn')}</span>
@@ -466,7 +492,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                       setPickerOpen(false);
                       onReply();
                     }}
-                    className="min-h-[36px] px-2.5 rounded-xl bg-slate-100/85 dark:bg-[#25262c] hover:bg-slate-200 dark:hover:bg-[#2e3038] text-slate-700 dark:text-[#f4f2f0] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                    className="min-h-[36px] px-2.5 rounded-xl bg-slate-100/85 dark:bg-[#1c2333] hover:bg-slate-200 dark:hover:bg-[#232c40] text-slate-700 dark:text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                   >
                     <Reply className="w-3.5 h-3.5" />
                     <span>{t(lang, 'msgReplyBtn')}</span>
@@ -481,7 +507,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                       window.setTimeout(() => setCopiedText(false), 1600);
                       setPickerOpen(false);
                     }}
-                    className="min-h-[36px] px-2.5 rounded-xl bg-slate-100/85 dark:bg-[#25262c] hover:bg-slate-200 dark:hover:bg-[#2e3038] text-slate-700 dark:text-[#f4f2f0] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                    className="min-h-[36px] px-2.5 rounded-xl bg-slate-100/85 dark:bg-[#1c2333] hover:bg-slate-200 dark:hover:bg-[#232c40] text-slate-700 dark:text-slate-100 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     <span>{t(lang, 'msgCopyBtn')}</span>
@@ -545,15 +571,15 @@ const MessageBubbleInner: React.FC<Props> = ({
                 }
           }
           transition={{ duration: sandDissolving ? 0.34 : 0.16, ease: [0.32, 0, 0.67, 0] }}
-          className={`relative overflow-hidden select-text max-w-[84vw] sm:max-w-md lg:max-w-lg rounded-[17px] transition-shadow duration-200 ease-out active:scale-[0.985] ${
+          className={`relative overflow-hidden select-text max-w-[84vw] sm:max-w-md lg:max-w-lg rounded-[18px] transition-shadow duration-200 ease-out active:scale-[0.985] ${
             hasImage && !text && !replyToText ? 'p-1.5' : 'px-3.5 sm:px-4 py-2.5'
           } ${
             isMe
-              ? 'bg-[var(--looply-bubble-bg)] text-[var(--looply-bubble-fg)] rounded-br-[5px] shadow-sm shadow-black/15'
-              : 'bg-white/92 dark:bg-[#292a31]/90 backdrop-blur-md border border-slate-200/85 dark:border-white/8 text-slate-900 dark:text-[#e6e5e7] rounded-bl-[5px] shadow-2xs'
+              ? 'bg-[var(--looply-bubble-bg)] text-[var(--looply-bubble-fg)] rounded-br-[5px] shadow-[0_6px_18px_-6px_rgba(15,23,42,0.28),inset_0_1px_0_rgba(255,255,255,0.22)]'
+              : 'bg-white dark:bg-[#161c28] border border-slate-200/85 dark:border-white/[0.08] text-slate-900 dark:text-slate-100 rounded-bl-[5px] shadow-[0_3px_12px_-4px_rgba(15,23,42,0.07)]'
           } ${
             isActiveSearchMatch
-              ? 'ring-2 ring-amber-400 dark:ring-[var(--looply-accent)] ring-offset-2 ring-offset-[#f3f4f0] dark:ring-offset-[#191a1f]'
+              ? 'ring-2 ring-amber-400 dark:ring-[var(--looply-accent)] ring-offset-2 ring-offset-[#f6f8fc] dark:ring-offset-[#080a0f]'
               : ''
           }`}
         >
@@ -571,7 +597,7 @@ const MessageBubbleInner: React.FC<Props> = ({
               className={`mb-1.5 pb-1.5 border-b text-xs truncate ${
                 isMe
                   ? 'border-[var(--looply-bubble-subtle-border)] text-[var(--looply-bubble-muted)]'
-                  : 'border-slate-100 dark:border-white/10 text-slate-500 dark:text-[#a6a4ad]'
+                  : 'border-slate-100 dark:border-white/[0.08] text-slate-500 dark:text-slate-400'
               }`}
             >
               “{renderHighlightedText(replyToText, searchQuery, isMe, isActiveSearchMatch)}”
@@ -599,7 +625,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                 className={`w-52 h-36 rounded-xl flex flex-col items-center justify-center gap-2 ${
                   text ? 'mb-2' : ''
                 } ${
-                  isMe ? 'bg-[var(--looply-bubble-subtle)] text-[var(--looply-bubble-fg)]' : 'bg-slate-100 dark:bg-[#202127] text-slate-500 dark:text-[#a6a4ad]'
+                  isMe ? 'bg-[var(--looply-bubble-subtle)] text-[var(--looply-bubble-fg)]' : 'bg-slate-100 dark:bg-[#141924] text-slate-500 dark:text-slate-400'
                 }`}
               >
                 {loadingChunkedImage ? (
@@ -620,12 +646,12 @@ const MessageBubbleInner: React.FC<Props> = ({
 
           {hasFile && isAudioAttachment && (
             <div
-              className={`min-w-[220px] sm:min-w-[260px] flex items-center gap-2.5 p-2 rounded-xl border ${
+              className={`w-full min-w-[195px] max-w-[78vw] sm:min-w-[260px] sm:max-w-[320px] flex items-center gap-2 sm:gap-2.5 p-2 sm:p-2.5 rounded-xl border touch-manipulation ${
                 text ? 'mb-2' : ''
               } ${
                 isMe
                   ? 'bg-[var(--looply-bubble-subtle)] border-[var(--looply-bubble-subtle-border)] text-[var(--looply-bubble-fg)]'
-                  : 'bg-slate-50 dark:bg-[#202127]/90 border-slate-200 dark:border-white/10 text-slate-900 dark:text-[#f4f2f0]'
+                  : 'bg-slate-50 dark:bg-[#141924]/95 border-slate-200 dark:border-white/[0.08] text-slate-900 dark:text-slate-100'
               }`}
             >
               <audio
@@ -635,6 +661,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                 onLoadedMetadata={(e) => {
                   const d = e.currentTarget.duration;
                   if (Number.isFinite(d) && d > 0) setAudioDuration(d);
+                  e.currentTarget.playbackRate = audioSpeed;
                 }}
                 onTimeUpdate={(e) => {
                   setAudioCurrentTime(e.currentTarget.currentTime);
@@ -652,7 +679,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                 onClick={handleToggleAudio}
                 disabled={loadingAudio}
                 aria-label={isPlayingAudio ? 'Pause voice message' : 'Play voice message'}
-                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-92 ${
+                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-92 touch-manipulation ${
                   isMe
                     ? 'bg-[var(--looply-bubble-fg)] text-[var(--looply-bubble-bg)]'
                     : 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
@@ -667,31 +694,56 @@ const MessageBubbleInner: React.FC<Props> = ({
                 )}
               </button>
 
-              <div className="flex-1 min-w-0 space-y-1">
-                <div className="flex items-center justify-between gap-2 text-[11px] font-medium">
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <div className="flex items-center justify-between gap-1.5 text-[11px] font-medium">
                   <span className="inline-flex items-center gap-1 truncate">
-                    <Mic className="w-3 h-3 shrink-0 opacity-85" />
-                    <span className="truncate">Voice message</span>
+                    <AudioLines className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                    <span className="truncate">{t(lang, 'voiceBtn')}</span>
                   </span>
-                  <span className="font-mono-tabular shrink-0 opacity-90">
-                    {isPlayingAudio || audioCurrentTime > 0
-                      ? formatAudioSeconds(audioCurrentTime)
-                      : effectiveDuration > 0
-                      ? formatAudioSeconds(effectiveDuration)
-                      : fallbackDurationLabel || '0:00'}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCycleAudioSpeed}
+                      title={t(lang, 'playbackSpeedTitle')}
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular font-bold transition-colors touch-manipulation ${
+                        isMe
+                          ? 'bg-[var(--looply-bubble-subtle)] hover:opacity-85 text-[var(--looply-bubble-fg)]'
+                          : 'bg-slate-200/80 dark:bg-white/10 hover:bg-slate-300/80 dark:hover:bg-white/20 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {audioSpeed}x
+                    </button>
+                    <span className="font-mono-tabular shrink-0 opacity-90">
+                      {isPlayingAudio || audioCurrentTime > 0
+                        ? formatAudioSeconds(audioCurrentTime)
+                        : effectiveDuration > 0
+                        ? formatAudioSeconds(effectiveDuration)
+                        : fallbackDurationLabel || '0:00'}
+                    </span>
+                  </div>
                 </div>
                 <div
-                  className={`h-1.5 rounded-full overflow-hidden ${
-                    isMe ? 'bg-[var(--looply-bubble-subtle)]' : 'bg-slate-200 dark:bg-white/15'
-                  }`}
+                  role="slider"
+                  tabIndex={0}
+                  aria-label="Seek voice message"
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(effectiveDuration)}
+                  aria-valuenow={Math.round(audioCurrentTime)}
+                  onClick={handleSeekAudio}
+                  className={`py-1 cursor-pointer touch-manipulation`}
                 >
                   <div
-                    className={`h-full rounded-full transition-all duration-150 ${
-                      isMe ? 'bg-[var(--looply-bubble-fg)]' : 'bg-[var(--looply-accent)]'
+                    className={`h-1.5 rounded-full overflow-hidden ${
+                      isMe ? 'bg-[var(--looply-bubble-subtle)]' : 'bg-slate-200 dark:bg-white/15'
                     }`}
-                    style={{ width: `${isPlayingAudio && progressPercent === 0 ? 35 : progressPercent}%` }}
-                  />
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all duration-100 ${
+                        isMe ? 'bg-[var(--looply-bubble-fg)]' : 'bg-[var(--looply-accent)]'
+                      }`}
+                      style={{ width: `${isPlayingAudio && progressPercent === 0 ? 35 : progressPercent}%` }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -700,10 +752,10 @@ const MessageBubbleInner: React.FC<Props> = ({
                 onClick={handleDownloadFile}
                 disabled={downloadingFile}
                 aria-label="Download voice message"
-                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors touch-manipulation ${
                   isMe
                     ? 'hover:bg-[var(--looply-bubble-subtle)] text-[var(--looply-bubble-muted)]'
-                    : 'hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-[#a6a4ad]'
+                    : 'hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400'
                 }`}
               >
                 {downloadingFile ? (
@@ -718,22 +770,35 @@ const MessageBubbleInner: React.FC<Props> = ({
           {hasFile && isVideoAttachment && (
             <div className={text ? 'mb-2' : ''}>
               {resolvedUrl ? (
-                <video
-                  src={resolvedUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="max-h-64 w-full max-w-[260px] sm:max-w-[320px] rounded-xl bg-black/90 object-contain"
-                />
+                <div className="w-[min(74vw,320px)] sm:w-[320px] max-w-full rounded-xl overflow-hidden bg-black/95 border border-black/20">
+                  <video
+                    src={resolvedUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-auto max-h-[52vh] sm:max-h-72 object-contain block"
+                  />
+                </div>
+              ) : loadingChunkedVideo ? (
+                <div
+                  className={`w-[min(70vw,280px)] h-36 rounded-xl flex flex-col items-center justify-center gap-2 text-xs ${
+                    isMe
+                      ? 'bg-[var(--looply-bubble-subtle)] text-[var(--looply-bubble-fg)]'
+                      : 'bg-slate-100 dark:bg-[#141924] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>{t(lang, 'loadingVideoLabel')}</span>
+                </div>
               ) : (
                 <button
                   type="button"
                   onClick={handleDownloadFile}
                   disabled={downloadingFile}
-                  className={`w-full flex items-center gap-2.5 p-2.5 rounded-xl border text-xs font-medium ${
+                  className={`w-full flex items-center gap-2.5 p-2.5 rounded-xl border text-xs font-medium touch-manipulation ${
                     isMe
                       ? 'bg-[var(--looply-bubble-subtle)] border-[var(--looply-bubble-subtle-border)] text-[var(--looply-bubble-fg)]'
-                      : 'bg-slate-50 dark:bg-[#202127]/90 border-slate-200 dark:border-white/10 text-slate-900 dark:text-[#f4f2f0]'
+                      : 'bg-slate-50 dark:bg-[#141924]/95 border-slate-200 dark:border-white/[0.08] text-slate-900 dark:text-slate-100'
                   }`}
                 >
                   {downloadingFile ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
@@ -753,7 +818,7 @@ const MessageBubbleInner: React.FC<Props> = ({
               } ${
                 isMe
                   ? 'bg-[var(--looply-bubble-subtle)] border-[var(--looply-bubble-subtle-border)] hover:opacity-95 text-[var(--looply-bubble-fg)]'
-                  : 'bg-slate-50 dark:bg-[#202127]/90 border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-[#2a2b32] text-slate-900 dark:text-[#f4f2f0]'
+                  : 'bg-slate-50 dark:bg-[#141924]/95 border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#1c2333] text-slate-900 dark:text-slate-100'
               }`}
             >
               <div
@@ -771,7 +836,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                 </div>
                 <div
                   className={`text-[11px] font-mono-tabular ${
-                    isMe ? 'text-[var(--looply-bubble-muted)]' : 'text-slate-500 dark:text-[#a6a4ad]'
+                    isMe ? 'text-[var(--looply-bubble-muted)]' : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   {formatFileSize(attachmentSize)}
@@ -819,8 +884,8 @@ const MessageBubbleInner: React.FC<Props> = ({
                     isMe
                       ? 'bg-[var(--looply-bubble-subtle)] border-[var(--looply-bubble-subtle-border)] text-[var(--looply-bubble-fg)]'
                       : isMissedOrDeclined
-                      ? 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/50 text-slate-900 dark:text-[#f4f2f0]'
-                      : 'bg-emerald-50/70 dark:bg-[#22261e] border-emerald-200/80 dark:border-[#d2f885]/20 text-slate-900 dark:text-[#f4f2f0]'
+                      ? 'bg-rose-50/85 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/50 text-slate-900 dark:text-slate-100'
+                      : 'bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-500/20 text-slate-900 dark:text-slate-100'
                   }`}
                 >
                   <div
@@ -831,7 +896,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                           : 'bg-[var(--looply-bubble-subtle)] text-[var(--looply-bubble-fg)]'
                         : isMissedOrDeclined
                         ? 'bg-rose-100 dark:bg-rose-900/50 text-rose-600 dark:text-rose-400'
-                        : 'bg-emerald-100 dark:bg-[var(--looply-accent-soft)] text-emerald-700 dark:text-[var(--looply-accent-text)]'
+                        : 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                     }`}
                   >
                     <CallIcon className="w-5 h-5" />
@@ -842,7 +907,7 @@ const MessageBubbleInner: React.FC<Props> = ({
                     </div>
                     <div
                       className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular ${
-                        isMe ? 'text-[var(--looply-bubble-muted)]' : 'text-slate-600 dark:text-[#a6a4ad]'
+                        isMe ? 'text-[var(--looply-bubble-muted)]' : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
                       <span className="inline-flex items-center gap-1">
@@ -874,23 +939,27 @@ const MessageBubbleInner: React.FC<Props> = ({
           )}
 
           <div
-            className={`mt-1 flex items-center gap-1.5 text-[11px] font-mono-tabular ${
+            className={`mt-1.5 flex items-center gap-1.5 text-[11px] leading-none font-mono-tabular whitespace-nowrap ${
               hasImage && !text && !replyToText ? 'px-2 pb-1' : ''
             } ${
-              isMe ? 'text-[var(--looply-bubble-muted)] justify-end' : 'text-slate-400 dark:text-[#93939c] justify-start'
+              isMe
+                ? 'text-[var(--looply-bubble-fg)] opacity-90 justify-end'
+                : 'text-slate-500 dark:text-slate-300/90 justify-start'
             }`}
           >
-            <span>{isMe ? timestampText : `${senderName} · ${timestampText}`}</span>
+            <span className="truncate max-w-[180px] sm:max-w-none">
+              {isMe ? timestampText : `${senderName} · ${timestampText}`}
+            </span>
             {isMe && (() => {
               const deliveryState = readAt ? 'seen' : deliveredAt ? 'delivered' : 'sent';
               const planeColorClass =
                 deliveryState === 'seen'
-                  ? 'text-emerald-300 fill-emerald-300/20'
+                  ? 'text-emerald-300 fill-emerald-300/25'
                   : deliveryState === 'delivered'
-                  ? 'text-amber-300 fill-amber-300/20'
+                  ? 'text-amber-300 fill-amber-300/25'
                   : optimistic
-                  ? 'text-[var(--looply-bubble-muted)] opacity-60 animate-pulse'
-                  : 'text-[var(--looply-bubble-muted)]';
+                  ? 'text-[var(--looply-bubble-fg)] opacity-60 animate-pulse'
+                  : 'text-[var(--looply-bubble-fg)] opacity-90';
               const statusLabel =
                 deliveryState === 'seen'
                   ? t(lang, 'msgSeenLabel')
@@ -898,10 +967,10 @@ const MessageBubbleInner: React.FC<Props> = ({
                   ? t(lang, 'msgDeliveredLabel')
                   : t(lang, 'msgSentLabel');
               return (
-                <span title={statusLabel} className="inline-flex items-center">
+                <span title={statusLabel} className="inline-flex items-center shrink-0">
                   <Send
                     className={`w-3.5 h-3.5 -rotate-12 transition-colors duration-150 ${planeColorClass}`}
-                    strokeWidth={2.2}
+                    strokeWidth={2.3}
                     aria-label={statusLabel}
                   />
                 </span>
@@ -962,7 +1031,7 @@ const MessageBubbleInner: React.FC<Props> = ({
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-xs font-mono-tabular active:scale-95 transition-all ${
                 r.reactedByMe
                   ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)] text-[var(--looply-accent-text)]'
-                  : 'bg-white/90 dark:bg-[#202127] border-slate-200 dark:border-[#2b2c33] text-slate-700 dark:text-[#a6a4ad] hover:bg-slate-50 dark:hover:bg-[#2a2b32]'
+                  : 'bg-white/95 dark:bg-[#161c28] border-slate-200 dark:border-white/[0.08] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1d2535]'
               }`}
             >
               <span>{r.emoji}</span>
@@ -977,7 +1046,7 @@ const MessageBubbleInner: React.FC<Props> = ({
             }}
             aria-label={t(lang, 'msgMoreEmojisLabel')}
             title={t(lang, 'msgMoreEmojisLabel')}
-            className="inline-flex items-center justify-center w-6 h-6 rounded-lg border border-slate-200 dark:border-[#2b2c33] bg-white/90 dark:bg-[#202127] text-slate-500 dark:text-[#a6a4ad] hover:text-slate-800 dark:hover:text-[#f4f2f0] hover:bg-slate-50 dark:hover:bg-[#2a2b32] active:scale-95 transition-all"
+            className="inline-flex items-center justify-center w-6 h-6 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-[#161c28] text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-[#1d2535] active:scale-95 transition-all"
           >
             <Plus className="w-3 h-3" />
           </button>

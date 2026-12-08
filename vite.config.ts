@@ -4,13 +4,21 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {computeAppVersionHash} from './versionHash';
 
 export default defineConfig(() => {
+  const buildVersion = computeAppVersionHash(import.meta.dirname);
   return {
+    define: {
+      __LOOPLY_BUILD_VERSION__: JSON.stringify(buildVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
@@ -18,7 +26,6 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'sw-notifications.js',
         ],
         manifest: {
           id: '/',
@@ -32,6 +39,17 @@ export default defineConfig(() => {
           orientation: 'any',
           theme_color: '#0c0d10',
           background_color: '#0c0d10',
+          prefer_related_applications: false,
+          related_applications: [
+            {
+              platform: 'webapp',
+              url: 'https://ais-pre-o7gpgx2gtgxajubxpincl3-190860348478.asia-southeast1.run.app/manifest.webmanifest',
+            },
+            {
+              platform: 'webapp',
+              url: 'https://ais-dev-o7gpgx2gtgxajubxpincl3-190860348478.asia-southeast1.run.app/manifest.webmanifest',
+            },
+          ],
           icons: [
             {
               src: 'pwa-192x192.png',
@@ -53,45 +71,15 @@ export default defineConfig(() => {
             },
           ],
         },
-        workbox: {
-          importScripts: ['/sw-notifications.js'],
+        injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/*.zip'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
-          cleanupOutdatedCaches: true,
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'StaleWhileRevalidate',
-              options: {
-                cacheName: 'google-fonts-stylesheets',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-webfonts',
-                expiration: {
-                  maxEntries: 30,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: true,
           type: 'module',
+          navigateFallback: 'index.html',
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

@@ -284,6 +284,39 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPushToken(data, tokenId) {
+      return data.keys().hasAll(['id', 'uid', 'endpoint', 'p256dh', 'auth', 'platform', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'endpoint', 'p256dh', 'auth', 'platform', 'updatedAt'])
+        && data.id is string && data.id == tokenId && isValidId(data.id)
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 800 && data.endpoint.matches('^https://.*')
+        && data.p256dh is string && data.p256dh.size() >= 16 && data.p256dh.size() <= 300
+        && data.auth is string && data.auth.size() >= 8 && data.auth.size() <= 200
+        && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFcmToken(data, userId, tokenId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'token', 'deviceId', 'platform', 'enabled', 'mutedChatIds', 'appVersion', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'token', 'deviceId', 'platform', 'enabled', 'mutedChatIds', 'appVersion', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == tokenId && isValidId(data.id)
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.token is string && data.token.size() >= 20 && data.token.size() <= 4096
+        && data.deviceId is string && isValidId(data.deviceId) && data.deviceId.size() <= 64
+        && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40
+        && data.enabled is bool
+        && data.mutedChatIds is list
+        && data.mutedChatIds.size() <= 100
+        && (data.mutedChatIds.size() == 0 || isValidId(data.mutedChatIds[0]))
+        && data.appVersion is string && data.appVersion.size() <= 48
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidInvite(data, inviteCode) {
       return data.keys().hasAll(['code', 'chatId', 'creatorId', 'creatorName', 'channel', 'createdAt'])
         && data.keys().hasOnly(['code', 'chatId', 'creatorId', 'creatorName', 'channel', 'createdAt'])
@@ -508,6 +541,31 @@ service cloud.firestore {
             'ageVerified18Plus', 'birthYear', 'ageVerifiedAt', 'updatedAt'
           ]);
         allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(docId) && docId == 'info';
+      }
+
+      // 2b. Owner-only FCM device tokens (multi-device push + token refresh; read server-side by Cloud Functions)
+      match /fcm_tokens/{tokenId} {
+        allow get: if isOwner(userId) && isValidId(tokenId);
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid && request.query.limit <= 30;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(tokenId)
+          && isValidFcmToken(incoming(), userId, tokenId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(tokenId)
+          && isValidFcmToken(incoming(), userId, tokenId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().deviceId == existing().deviceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'token', 'platform', 'enabled', 'mutedChatIds', 'appVersion', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(tokenId);
       }
     }
 
@@ -764,6 +822,32 @@ service cloud.firestore {
           && isValidId(chatId)
           && isValidId(userId)
           && isChatParticipant(chatId);
+      }
+
+      // 6e. Participant Web Push Device Subscriptions (strictly readable only by co-participants of this chat)
+      match /push_tokens/{tokenId} {
+        allow get: if isValidId(chatId) && isValidId(tokenId) && isChatParticipant(chatId);
+        allow list: if isValidId(chatId) && isChatParticipant(chatId);
+        allow create: if isVerifiedUser()
+          && isValidId(chatId)
+          && isValidId(tokenId)
+          && isValidPushToken(incoming(), tokenId)
+          && incoming().updatedAt == request.time
+          && isChatParticipant(chatId);
+        allow update: if isVerifiedUser()
+          && isValidId(chatId)
+          && isValidId(tokenId)
+          && existing().uid == request.auth.uid
+          && isValidPushToken(incoming(), tokenId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['endpoint', 'p256dh', 'auth', 'platform', 'updatedAt'])
+          && isChatParticipant(chatId);
+        allow delete: if isVerifiedUser()
+          && isValidId(chatId)
+          && isValidId(tokenId)
+          && (existing().uid == request.auth.uid || isChatParticipant(chatId));
       }
     }
 
