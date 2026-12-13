@@ -7,6 +7,7 @@ import {
   DocumentReference,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -19,8 +20,9 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { splitDataUrlIntoChunks } from './attachments';
+import { dataUrlToObjectUrl, splitDataUrlIntoChunks } from './attachments';
 import { formatCallLogSummaryText, parseCallLogText } from './callLog';
+import { removeAllUserFcmTokens } from './fcm';
 import { normalizeAppLanguage } from './i18n';
 import {
   AppLanguage,
@@ -85,6 +87,10 @@ function reportListenerError(
   path: string,
   onError?: (friendlyMessage: string) => void
 ): void {
+  if (isOfflineNetworkError(err)) {
+    console.warn(`Firestore listener paused offline (${path})`);
+    return;
+  }
   const info = logFirestoreError(err, op, path);
   onError?.(formatFriendlyError(JSON.stringify(info)));
 }
@@ -101,8 +107,55 @@ function makeRandomCode(length = 6): string {
 }
 
 const OFFLINE_PROFILE_CACHE_PREFIX = 'kl_cached_profile_v1_';
+const OFFLINE_CHATS_CACHE_PREFIX = 'kl_cached_chats_v1_';
+const OFFLINE_MSGS_CACHE_PREFIX = 'kl_cached_msgs_v1_';
 
-function readCachedUserProfile(uid: string): {
+function serializeTimestampsForStorage(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (value instanceof Timestamp) {
+    return { __looplyTs: true, s: value.seconds, n: value.nanoseconds };
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.seconds === 'number' && typeof rec.nanoseconds === 'number' && typeof rec.toDate === 'function') {
+      return { __looplyTs: true, s: rec.seconds, n: rec.nanoseconds };
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => serializeTimestampsForStorage(item));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      out[k] = serializeTimestampsForStorage(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function hydrateTimestampsFromStorage<T>(value: unknown): T {
+  if (value === null || value === undefined) return value as T;
+  if (Array.isArray(value)) {
+    return value.map((item) => hydrateTimestampsFromStorage(item)) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (
+      rec.__looplyTs === true &&
+      typeof rec.s === 'number' &&
+      typeof rec.n === 'number'
+    ) {
+      return new Timestamp(rec.s, rec.n) as unknown as T;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      out[k] = hydrateTimestampsFromStorage(v);
+    }
+    return out as T;
+  }
+  return value as T;
+}
+
+export function readCachedUserProfile(uid: string): {
   publicProfile: UserPublicProfile;
   privateInfo: UserPrivateInfo;
 } | null {
@@ -110,10 +163,10 @@ function readCachedUserProfile(uid: string): {
   try {
     const raw = localStorage.getItem(`${OFFLINE_PROFILE_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
+    const parsed = hydrateTimestampsFromStorage<{
       publicProfile?: UserPublicProfile;
       privateInfo?: UserPrivateInfo;
-    };
+    }>(JSON.parse(raw));
     if (parsed?.publicProfile?.uid === uid && parsed?.privateInfo?.uid === uid) {
       return {
         publicProfile: parsed.publicProfile,
@@ -135,7 +188,63 @@ function writeCachedUserProfile(
   try {
     localStorage.setItem(
       `${OFFLINE_PROFILE_CACHE_PREFIX}${uid}`,
-      JSON.stringify({ publicProfile, privateInfo })
+      JSON.stringify(serializeTimestampsForStorage({ publicProfile, privateInfo }))
+    );
+  } catch {
+    // Ignore quota failure
+  }
+}
+
+export function readCachedChats(uid: string): ChatRoom[] {
+  if (typeof window === 'undefined' || !uid) return [];
+  try {
+    const raw = localStorage.getItem(`${OFFLINE_CHATS_CACHE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = hydrateTimestampsFromStorage<unknown>(JSON.parse(raw));
+    return Array.isArray(parsed) ? (parsed as ChatRoom[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeCachedChats(uid: string, chats: ChatRoom[]): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    const trimmed = chats.slice(0, 80);
+    localStorage.setItem(
+      `${OFFLINE_CHATS_CACHE_PREFIX}${uid}`,
+      JSON.stringify(serializeTimestampsForStorage(trimmed))
+    );
+  } catch {
+    // Ignore quota failure
+  }
+}
+
+export function readCachedChatMessages(chatId: string): ChatMessage[] {
+  if (typeof window === 'undefined' || !chatId) return [];
+  try {
+    const raw = localStorage.getItem(`${OFFLINE_MSGS_CACHE_PREFIX}${chatId}`);
+    if (!raw) return [];
+    const parsed = hydrateTimestampsFromStorage<unknown>(JSON.parse(raw));
+    return Array.isArray(parsed) ? (parsed as ChatMessage[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeCachedChatMessages(chatId: string, messages: ChatMessage[]): void {
+  if (typeof window === 'undefined' || !chatId) return;
+  try {
+    const recent = messages.slice(-100).map((m) => ({
+      ...m,
+      attachmentData:
+        typeof m.attachmentData === 'string' && m.attachmentData.length > 24_000
+          ? ''
+          : m.attachmentData,
+    }));
+    localStorage.setItem(
+      `${OFFLINE_MSGS_CACHE_PREFIX}${chatId}`,
+      JSON.stringify(serializeTimestampsForStorage(recent))
     );
   } catch {
     // Ignore quota failure
@@ -148,6 +257,7 @@ function isOfflineNetworkError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   return (
     code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
     msg.includes('client is offline') ||
     msg.includes('failed to get document because the client is offline') ||
     msg.includes('network')
@@ -218,10 +328,19 @@ export async function ensureUserProfile(
   let existingPublic: UserPublicProfile | null = null;
   let existingPrivate: UserPrivateInfo | null = null;
 
-  const [pubResult, privResult] = await Promise.allSettled([
-    getDoc(userRef),
-    getDoc(privateRef),
-  ]);
+  const docsPromise = Promise.allSettled([getDoc(userRef), getDoc(privateRef)]);
+  const settled = cachedProfile
+    ? await Promise.race([
+        docsPromise,
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3200)),
+      ])
+    : await docsPromise;
+
+  if (!settled) {
+    return buildOfflineFallback();
+  }
+
+  const [pubResult, privResult] = settled;
 
   if (pubResult.status === 'rejected') {
     if (isOfflineNetworkError(pubResult.reason)) {
@@ -234,6 +353,9 @@ export async function ensureUserProfile(
   }
 
   if (privResult.status === 'rejected') {
+    if (isOfflineNetworkError(privResult.reason)) {
+      return buildOfflineFallback();
+    }
     handleFirestoreError(privResult.reason, OperationType.GET, `users/${user.uid}/private/info`);
   }
   if (privResult.value.exists()) {
@@ -390,8 +512,31 @@ export async function ensureUserProfile(
   }
 
   try {
-    await batch.commit();
+    const commitPromise = batch.commit();
+    if (cachedProfile && existingPublic && existingPrivate) {
+      const raced = await Promise.race([
+        commitPromise.then(() => 'committed' as const),
+        new Promise<'timeout'>((resolve) => window.setTimeout(() => resolve('timeout'), 3000)),
+      ]);
+      if (raced === 'timeout') {
+        commitPromise.catch(() => {});
+        const resolved = { publicProfile: existingPublic, privateInfo: existingPrivate };
+        writeCachedUserProfile(user.uid, resolved.publicProfile, resolved.privateInfo);
+        return resolved;
+      }
+    } else {
+      await commitPromise;
+    }
   } catch (err) {
+    if (isOfflineNetworkError(err)) {
+      const offline = buildOfflineFallback();
+      const resolved = {
+        publicProfile: existingPublic || offline.publicProfile,
+        privateInfo: existingPrivate || offline.privateInfo,
+      };
+      writeCachedUserProfile(user.uid, resolved.publicProfile, resolved.privateInfo);
+      return resolved;
+    }
     needsFreshRead = true;
     // If an existing user document has legacy/extra fields or missing createdAt, repair it cleanly
     if (existingPublic || existingPrivate) {
@@ -453,6 +598,9 @@ export async function ensureUserProfile(
           updatedAt: serverTimestamp(),
         });
       } catch (repairErr) {
+        if (isOfflineNetworkError(repairErr)) {
+          return buildOfflineFallback();
+        }
         handleFirestoreError(repairErr, OperationType.WRITE, `users/${user.uid}`);
       }
     } else {
@@ -2006,7 +2154,9 @@ export async function resolveChunkedAttachment(
       .map((c) => c.data)
       .join('');
     if (fullData) {
-      resolvedAttachmentCache.set(cacheKey, fullData);
+      const displayUrl = fullData.length > 2_000_000 ? dataUrlToObjectUrl(fullData) : fullData;
+      resolvedAttachmentCache.set(cacheKey, displayUrl);
+      return displayUrl;
     }
     return fullData;
   } catch (err) {
@@ -2052,39 +2202,60 @@ export async function sendChatMessage(params: {
       params.onProgress?.(90);
     } else {
       const chunks = splitDataUrlIntoChunks(att.attachmentData);
-      // Write 2 chunks per batch (~1.3MB max) for rock-solid reliability on mobile connections
+      // Group 2 chunks per Firestore batch (~1.4 MB per batch, well within 10 MB batch cap)
+      // and commit up to 3 batches concurrently for fast large-file uploads on mobile & web.
+      const batchGroups: Array<{ start: number; items: string[] }> = [];
       for (let start = 0; start < chunks.length; start += 2) {
-        const chunkBatch = writeBatch(db);
-        const slice = chunks.slice(start, start + 2);
-        slice.forEach((chunkStr, offset) => {
-          const idx = start + offset;
-          const chunkRef = doc(
-            db,
-            'chats',
-            params.chat.id,
-            'messages',
-            msgRef.id,
-            'chunks',
-            `c_${idx}`
-          );
-          chunkBatch.set(chunkRef, {
-            messageId: msgRef.id,
-            senderId: params.sender.uid,
-            chunkIndex: idx,
-            data: chunkStr,
-            createdAt: serverTimestamp(),
-          });
-        });
-        try {
-          await chunkBatch.commit();
-          const done = Math.min(chunks.length, start + slice.length);
-          params.onProgress?.(Math.round((done / chunks.length) * 90));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `chats/${params.chat.id}/messages/${msgRef.id}/chunks`);
-        }
+        batchGroups.push({ start, items: chunks.slice(start, start + 2) });
       }
+      let completedChunks = 0;
+      let nextGroupIdx = 0;
+      const concurrency = Math.min(3, batchGroups.length);
+
+      const uploadWorker = async () => {
+        while (nextGroupIdx < batchGroups.length) {
+          const group = batchGroups[nextGroupIdx++];
+          const chunkBatch = writeBatch(db);
+          group.items.forEach((chunkStr, offset) => {
+            const idx = group.start + offset;
+            const chunkRef = doc(
+              db,
+              'chats',
+              params.chat.id,
+              'messages',
+              msgRef.id,
+              'chunks',
+              `c_${idx}`
+            );
+            chunkBatch.set(chunkRef, {
+              messageId: msgRef.id,
+              senderId: params.sender.uid,
+              chunkIndex: idx,
+              data: chunkStr,
+              createdAt: serverTimestamp(),
+            });
+          });
+          try {
+            await chunkBatch.commit();
+            completedChunks += group.items.length;
+            params.onProgress?.(Math.min(92, Math.round((completedChunks / chunks.length) * 92)));
+          } catch (err) {
+            handleFirestoreError(
+              err,
+              OperationType.WRITE,
+              `chats/${params.chat.id}/messages/${msgRef.id}/chunks`
+            );
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => uploadWorker()));
       storedAttachmentData = `chunked:${chunks.length}`;
-      resolvedAttachmentCache.set(`${params.chat.id}_${msgRef.id}`, att.attachmentData);
+      const cachedUrl =
+        att.attachmentData.length > 2_000_000
+          ? dataUrlToObjectUrl(att.attachmentData)
+          : att.attachmentData;
+      resolvedAttachmentCache.set(`${params.chat.id}_${msgRef.id}`, cachedUrl);
     }
   }
 
@@ -2120,9 +2291,33 @@ export async function sendChatMessage(params: {
   });
 
   try {
-    await batch.commit();
+    const commitPromise = batch.commit();
+    if (!storedAttachmentData.startsWith('chunked:')) {
+      // Allow Firestore persistentLocalCache to flush the offline/flaky mutation to IndexedDB
+      // without blocking the composer until network returns.
+      const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const waitMs = isOfflineNow ? 220 : 1800;
+      const result = await Promise.race([
+        commitPromise.then(() => 'committed' as const),
+        new Promise<'queued'>((resolve) => window.setTimeout(() => resolve('queued'), waitMs)),
+      ]);
+      if (result === 'queued') {
+        commitPromise.catch((err) => {
+          if (!isOfflineNetworkError(err)) {
+            logFirestoreError(err, OperationType.WRITE, `chats/${params.chat.id}/messages`);
+          }
+        });
+      }
+      params.onProgress?.(100);
+      return;
+    }
+    await commitPromise;
     params.onProgress?.(100);
   } catch (err) {
+    if (isOfflineNetworkError(err) && !storedAttachmentData.startsWith('chunked:')) {
+      params.onProgress?.(100);
+      return;
+    }
     handleFirestoreError(err, OperationType.WRITE, `chats/${params.chat.id}/messages`);
   }
 }
@@ -2223,6 +2418,7 @@ export async function markChatMessagesDelivered(
   force = false
 ): Promise<void> {
   if (!chatId || !currentUid || !LIMITS.ID_PATTERN.test(chatId)) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   const now = Date.now();
   const prevCheck = lastDeliveredCheckAt.get(chatId) ?? 0;
   if (!force && now - prevCheck < 4000) return;
@@ -2234,7 +2430,8 @@ export async function markChatMessagesDelivered(
       orderBy('createdAt', 'desc'),
       limit(30)
     );
-    const snap = await getDocs(q);
+    const snap = await getDocsFromServer(q);
+    if (snap.metadata.fromCache) return;
     const toUpdate = snap.docs.filter((d) => {
       const data = d.data() as { senderId?: string; deliveredAt?: Timestamp | null };
       const key = `${chatId}:${d.id}`;
@@ -2258,8 +2455,26 @@ export async function markChatMessagesDelivered(
       toUpdate.forEach((d) => deliveredStampInFlight.delete(`${chatId}:${d.id}`));
     }
   } catch {
-    // Best-effort delivery acknowledgement
+    // Best-effort server-confirmed delivery acknowledgement
   }
+}
+
+export async function syncPendingDeliveredChats(
+  chats: ChatRoom[],
+  currentUid: string
+): Promise<void> {
+  if (!currentUid || !LIMITS.ID_PATTERN.test(currentUid)) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const targets = chats.filter(
+    (c) =>
+      c.channel !== 'nearby' &&
+      c.participantIds.length > 1 &&
+      c.lastMessageSenderId !== currentUid
+  );
+  if (targets.length === 0) return;
+  await Promise.allSettled(
+    targets.slice(0, 25).map((c) => markChatMessagesDelivered(c.id, currentUid, true))
+  );
 }
 
 export async function markChatMessagesSeen(
@@ -2295,6 +2510,41 @@ export async function markChatMessagesSeen(
     }
   } catch {
     pending.forEach((m) => seenStampInFlight.delete(`${chatId}:${m.id}:${readReceiptsEnabled ? 'r' : 'd'}`));
+  }
+}
+
+export async function countUnreadMessagesForChat(
+  chatId: string,
+  currentUid: string,
+  sinceMs = 0
+): Promise<number> {
+  if (!chatId || !currentUid || !LIMITS.ID_PATTERN.test(chatId)) return 0;
+  try {
+    const q = query(
+      collection(db, 'chats', chatId, 'messages'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    const snap =
+      typeof navigator !== 'undefined' && navigator.onLine === false
+        ? await getDocs(q)
+        : await getDocsFromServer(q).catch(() => getDocs(q));
+    let count = 0;
+    for (const d of snap.docs) {
+      const data = d.data() as {
+        senderId?: string;
+        readAt?: Timestamp | null;
+        createdAt?: Timestamp | null;
+      };
+      if (!data.senderId || data.senderId === currentUid) continue;
+      if (data.readAt) continue;
+      const msgMs = data.createdAt?.toMillis?.() ?? 0;
+      if (sinceMs > 0 && msgMs > 0 && msgMs <= sinceMs) continue;
+      count += 1;
+    }
+    return count;
+  } catch {
+    return 0;
   }
 }
 
@@ -2464,6 +2714,8 @@ export async function deleteUserAccount(
       // Continue account deletion
     }
   }
+
+  await removeAllUserFcmTokens(uid);
 
   try {
     await deleteDoc(doc(db, 'users', uid));

@@ -1,4 +1,4 @@
-/* Fallback Firebase Messaging Service Worker (primary PWA/FCM handling lives in /sw.js) */
+/* Dedicated Firebase Cloud Messaging Service Worker (isolated scope: /firebase-cloud-messaging-push-scope) */
 importScripts('https://www.gstatic.com/firebasejs/11.10.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/11.10.0/firebase-messaging-compat.js');
 
@@ -26,7 +26,7 @@ function isDup(key) {
   return false;
 }
 
-messaging.onBackgroundMessage((payload) => {
+messaging.onBackgroundMessage(async (payload) => {
   const data = payload.data || {};
   const notif = payload.notification || {};
   const messageId = (data.messageId || '').trim();
@@ -35,12 +35,39 @@ messaging.onBackgroundMessage((payload) => {
 
   const title = notif.title || data.title || data.senderName || 'LoopLy';
   const body = notif.body || data.body || 'New message received';
-  const chatId = data.chatId || '';
+  const chatId = (data.chatId || '').trim();
   const isCall = data.isCall === '1' || data.type === 'incoming_call';
   const icon =
     typeof data.icon === 'string' && /^https?:\/\//i.test(data.icon)
       ? data.icon
       : '/pwa-192x192.png';
+
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  let hasFocusedVisibleClient = false;
+  for (const client of clients) {
+    if (client.visibilityState === 'visible' && client.focused) {
+      hasFocusedVisibleClient = true;
+    }
+    try {
+      client.postMessage({
+        type: 'PUSH_RECEIVED',
+        payload: {
+          title,
+          body,
+          chatId,
+          messageId,
+          dedupeKey,
+          isCall,
+        },
+      });
+    } catch {
+      // Ignore postMessage failure
+    }
+  }
+
+  if (hasFocusedVisibleClient && !isCall) {
+    return;
+  }
 
   return self.registration.showNotification(title, {
     body,

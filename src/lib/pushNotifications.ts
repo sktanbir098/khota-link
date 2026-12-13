@@ -10,6 +10,8 @@ export interface PushNotificationPayload {
   title: string;
   body: string;
   chatId: string;
+  messageId?: string;
+  dedupeKey?: string;
   senderUid?: string;
   senderName?: string;
   icon?: string;
@@ -39,8 +41,16 @@ function resolvePushWsUrl(): string {
     return `${base.replace(/^http/i, 'ws')}/ws/push`;
   }
   if (typeof window === 'undefined') return '';
+  if (window.location.hostname.endsWith('.netlify.app')) {
+    return '';
+  }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/ws/push`;
+}
+
+function isJsonContentType(res: Response): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('application/json') || ct.includes('+json');
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
@@ -117,7 +127,10 @@ export async function syncDirectPushSubscriptionObject(
       }),
     });
 
-    if (!regRes.ok) return { ok: false, deviceCount: 0, details: null };
+    if (!regRes.ok || !isJsonContentType(regRes)) {
+      console.warn('[LoopLy Push] /api/push/register unexpected response:', regRes.status, regRes.headers.get('content-type'));
+      return { ok: false, deviceCount: 0, details: null };
+    }
     const regJson = (await regRes.json().catch(() => ({}))) as {
       ok?: boolean;
       deviceCount?: number;
@@ -127,7 +140,8 @@ export async function syncDirectPushSubscriptionObject(
       deviceCount: typeof regJson.deviceCount === 'number' ? regJson.deviceCount : 1,
       details: { endpoint, p256dh, auth, platform },
     };
-  } catch {
+  } catch (err) {
+    console.warn('[LoopLy Push] /api/push/register failed:', err);
     return { ok: false, deviceCount: 0, details: null };
   }
 }
@@ -149,9 +163,21 @@ export async function syncPushSubscriptionWithServer(user: User | null): Promise
     const keyRes = await fetch(`${apiBase}/api/push/vapid-public-key`, {
       cache: 'no-store',
     });
-    if (!keyRes.ok) return { ok: false, deviceCount: 0, details: null };
-    const keyJson = (await keyRes.json()) as { configured?: boolean; publicKey?: string };
+    if (!keyRes.ok || !isJsonContentType(keyRes)) {
+      console.warn(
+        '[LoopLy Push] /api/push/vapid-public-key invalid response:',
+        keyRes.status,
+        keyRes.headers.get('content-type')
+      );
+      return { ok: false, deviceCount: 0, details: null };
+    }
+    const keyJson = (await keyRes.json()) as {
+      configured?: boolean;
+      publicKey?: string;
+      missingEnv?: string[];
+    };
     if (!keyJson.configured || !keyJson.publicKey) {
+      console.warn('[LoopLy Push] Server Web Push VAPID keys not configured:', keyJson.missingEnv || []);
       return { ok: false, deviceCount: 0, details: null };
     }
 
@@ -160,11 +186,12 @@ export async function syncPushSubscriptionWithServer(user: User | null): Promise
       reg = await Promise.race([
         navigator.serviceWorker.ready,
         new Promise<ServiceWorkerRegistration | null>((resolve) =>
-          window.setTimeout(() => resolve(reg), 4000)
+          window.setTimeout(() => resolve(reg), 4500)
         ),
       ]);
     }
     if (!reg?.pushManager) {
+      console.warn('[LoopLy Push] No PushManager on primary /sw.js Service Worker registration.');
       return { ok: false, deviceCount: 0, details: null };
     }
 
@@ -189,7 +216,8 @@ export async function syncPushSubscriptionWithServer(user: User | null): Promise
 
     localStorage.setItem(VAPID_KEY_STORAGE, keyJson.publicKey);
     return await syncDirectPushSubscriptionObject(user, sub.toJSON());
-  } catch {
+  } catch (err) {
+    console.warn('[LoopLy Push] Web Push subscription sync failed:', err);
     return { ok: false, deviceCount: 0, details: null };
   }
 }
@@ -198,31 +226,54 @@ export async function sendServerTestPush(user: User | null): Promise<{
   ok: boolean;
   sentCount: number;
   deviceCount: number;
+  error?: string;
 }> {
-  if (!user) return { ok: false, sentCount: 0, deviceCount: 0 };
+  if (!user) return { ok: false, sentCount: 0, deviceCount: 0, error: 'Not signed in' };
   try {
     const apiBase = resolvePushApiBase();
     const idToken = await user.getIdToken();
+    let activeSubscription: PushSubscriptionJSON | undefined;
+    if (isWebPushSupported()) {
+      const reg = await navigator.serviceWorker.getRegistration('/').catch(() => undefined);
+      const sub = await reg?.pushManager?.getSubscription().catch(() => null);
+      if (sub) activeSubscription = sub.toJSON();
+    }
+
     const res = await fetch(`${apiBase}/api/push/test`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${idToken}`,
         'Content-Type': 'application/json',
       },
+      body: JSON.stringify(activeSubscription ? { subscription: activeSubscription } : {}),
     });
-    if (!res.ok) return { ok: false, sentCount: 0, deviceCount: 0 };
+    if (!isJsonContentType(res)) {
+      return {
+        ok: false,
+        sentCount: 0,
+        deviceCount: 0,
+        error: 'Push API returned HTML instead of JSON (check Netlify Functions).',
+      };
+    }
     const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       sentCount?: number;
       deviceCount?: number;
+      error?: string;
     };
     return {
       ok: Boolean(json.ok),
       sentCount: json.sentCount || 0,
       deviceCount: json.deviceCount || 0,
+      error: json.error,
     };
-  } catch {
-    return { ok: false, sentCount: 0, deviceCount: 0 };
+  } catch (err) {
+    return {
+      ok: false,
+      sentCount: 0,
+      deviceCount: 0,
+      error: (err as Error)?.message || 'Network error',
+    };
   }
 }
 
@@ -233,7 +284,7 @@ export async function unregisterPushSubscriptionOnSignOut(user: User | null): Pr
     const idToken = await user.getIdToken();
     let endpoint = '';
     if (isWebPushSupported()) {
-      const reg = await navigator.serviceWorker.getRegistration().catch(() => undefined);
+      const reg = await navigator.serviceWorker.getRegistration('/').catch(() => undefined);
       const sub = await reg?.pushManager?.getSubscription().catch(() => null);
       if (sub?.endpoint) {
         endpoint = sub.endpoint;
@@ -276,15 +327,16 @@ export function buildPushMessagePreview(params: {
 export async function dispatchDevicePushNotification(params: {
   user: User;
   chatId: string;
+  messageId?: string;
   recipientUids: string[];
   senderName: string;
   senderPhoto?: string;
   messagePreview: string;
   isCall?: boolean;
   callMode?: 'audio' | 'video';
-}): Promise<{ deliveredCount: number; webPushCount: number; wsCount: number }> {
+}): Promise<{ deliveredCount: number; webPushCount: number; fcmCount: number; wsCount: number }> {
   if (!params.recipientUids.length) {
-    return { deliveredCount: 0, webPushCount: 0, wsCount: 0 };
+    return { deliveredCount: 0, webPushCount: 0, fcmCount: 0, wsCount: 0 };
   }
   try {
     const apiBase = resolvePushApiBase();
@@ -297,6 +349,7 @@ export async function dispatchDevicePushNotification(params: {
       },
       body: JSON.stringify({
         chatId: params.chatId,
+        messageId: params.messageId || '',
         recipientUids: params.recipientUids,
         senderName: params.senderName,
         senderPhoto: params.senderPhoto || '',
@@ -305,21 +358,33 @@ export async function dispatchDevicePushNotification(params: {
         callMode: params.callMode || 'audio',
       }),
     });
-    if (!res.ok) {
-      return { deliveredCount: 0, webPushCount: 0, wsCount: 0 };
+    if (!res.ok || !isJsonContentType(res)) {
+      console.warn(
+        '[LoopLy Push] /api/push/notify failed:',
+        res.status,
+        res.headers.get('content-type')
+      );
+      return { deliveredCount: 0, webPushCount: 0, fcmCount: 0, wsCount: 0 };
     }
     const json = (await res.json().catch(() => ({}))) as {
       deliveredCount?: number;
       webPushCount?: number;
+      fcmCount?: number;
       wsCount?: number;
+      warnings?: string[];
     };
+    if (Array.isArray(json.warnings) && json.warnings.length > 0) {
+      console.warn('[LoopLy Push] Server push warnings:', json.warnings);
+    }
     return {
       deliveredCount: json.deliveredCount || 0,
       webPushCount: json.webPushCount || 0,
+      fcmCount: json.fcmCount || 0,
       wsCount: json.wsCount || 0,
     };
-  } catch {
-    return { deliveredCount: 0, webPushCount: 0, wsCount: 0 };
+  } catch (err) {
+    console.warn('[LoopLy Push] /api/push/notify request error:', err);
+    return { deliveredCount: 0, webPushCount: 0, fcmCount: 0, wsCount: 0 };
   }
 }
 
@@ -327,9 +392,15 @@ export function startPushSocketListener(params: {
   user: User;
   shouldNotifyInBackground: (payload: PushNotificationPayload) => boolean;
   onForegroundPush?: (payload: PushNotificationPayload) => void;
+  onBackgroundPush?: (payload: PushNotificationPayload) => void;
   onAppUpdateAvailable?: (info: { version: string; releaseNote?: string; updatedAt?: number }) => void;
 }): () => void {
   if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
+    return () => {};
+  }
+
+  const wsUrl = resolvePushWsUrl();
+  if (!wsUrl) {
     return () => {};
   }
 
@@ -344,8 +415,6 @@ export function startPushSocketListener(params: {
       reconnectTimer = window.setTimeout(() => void connect(), 5000);
       return;
     }
-    const wsUrl = resolvePushWsUrl();
-    if (!wsUrl) return;
 
     try {
       const idToken = await params.user.getIdToken();
@@ -395,6 +464,7 @@ export function startPushSocketListener(params: {
               });
             }
             if (document.hidden || !document.hasFocus()) {
+              params.onBackgroundPush?.(payload);
               if (params.shouldNotifyInBackground(payload)) {
                 if (isSoundEnabled()) {
                   void playIncomingTone();
@@ -403,6 +473,8 @@ export function startPushSocketListener(params: {
                   title: payload.title || payload.senderName || 'LoopLy',
                   body: payload.body || 'New message',
                   chatId: payload.chatId || '',
+                  messageId: payload.messageId,
+                  dedupeKey: payload.dedupeKey,
                   senderName: payload.senderName || payload.title,
                   icon: payload.icon,
                   isCall: payload.isCall,

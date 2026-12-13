@@ -140,7 +140,7 @@ export async function prepareAttachment(file: File): Promise<PreparedAttachment>
 
   if (file.size > LIMITS.ATTACHMENT_FILE_BYTES_MAX && !isImageByTypeOrExt) {
     throw new Error(
-      `"${cleanName}" is ${formatFileSize(file.size)}. Files up to 10 MB are supported.`
+      `"${cleanName}" is ${formatFileSize(file.size)}. Files up to 100 MB are supported.`
     );
   }
 
@@ -186,7 +186,7 @@ export async function prepareAttachment(file: File): Promise<PreparedAttachment>
         };
       }
       throw new Error(
-        `Photo "${cleanName}" (${formatFileSize(file.size)}) is too large. Please pick an image under 10 MB.`
+        `Photo "${cleanName}" (${formatFileSize(file.size)}) is too large. Please pick an image under 100 MB.`
       );
     }
   }
@@ -210,7 +210,7 @@ export function splitDataUrlIntoChunks(dataUrl: string): string[] {
   return chunks;
 }
 
-function dataUrlToBlob(dataUrl: string): Blob | null {
+export function dataUrlToBlob(dataUrl: string): Blob | null {
   try {
     const commaIdx = dataUrl.indexOf(',');
     if (commaIdx === -1) return null;
@@ -220,18 +220,31 @@ function dataUrlToBlob(dataUrl: string): Blob | null {
     const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
 
     if (header.includes(';base64')) {
-      const binaryStr = atob(body);
-      const len = binaryStr.length;
-      const bytes = new Uint8Array(len);
-      for (let i = 0; i < len; i++) {
-        bytes[i] = binaryStr.charCodeAt(i);
+      // Decode in 64KB base64 blocks (multiple of 4) to prevent large-file WebView memory spikes
+      const sliceSize = 65536;
+      const byteArrays: BlobPart[] = [];
+      for (let offset = 0; offset < body.length; offset += sliceSize) {
+        const slice = body.slice(offset, offset + sliceSize);
+        const binaryStr = atob(slice);
+        const len = binaryStr.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+        byteArrays.push(bytes);
       }
-      return new Blob([bytes], { type: mime });
+      return new Blob(byteArrays, { type: mime });
     }
     return new Blob([decodeURIComponent(body)], { type: mime });
   } catch {
     return null;
   }
+}
+
+export function dataUrlToObjectUrl(dataUrl: string): string {
+  if (!dataUrl.startsWith('data:')) return dataUrl;
+  const blob = dataUrlToBlob(dataUrl);
+  return blob ? URL.createObjectURL(blob) : dataUrl;
 }
 
 export function triggerFileDownload(dataUrl: string, filename: string): void {

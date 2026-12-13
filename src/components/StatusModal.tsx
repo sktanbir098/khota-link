@@ -103,6 +103,7 @@ interface ViewProps {
   statuses: UserStatus[];
   initialIndex?: number;
   authorOnline?: boolean;
+  onStatusViewed?: (statusId: string) => void;
   onClose: () => void;
 }
 
@@ -141,6 +142,8 @@ export const StatusModal: React.FC<Props> = (props) => {
   const elapsedMsRef = useRef(0);
   const onCloseRef = useRef(props.onClose);
   onCloseRef.current = props.onClose;
+  const onStatusViewedRef = useRef(props.mode === 'view' ? props.onStatusViewed : undefined);
+  onStatusViewedRef.current = props.mode === 'view' ? props.onStatusViewed : undefined;
 
   const viewStatusesLength = props.mode === 'view' ? props.statuses.length : 0;
   const currentViewStatus = props.mode === 'view' ? props.statuses[viewIndex] : undefined;
@@ -166,7 +169,7 @@ export const StatusModal: React.FC<Props> = (props) => {
     }
   }, [props.mode, viewStatusesLength, viewIndex]);
 
-  // Reset per-slide UI state on slide change
+  // Reset per-slide UI state on slide change & mark current status as viewed
   useEffect(() => {
     if (props.mode !== 'view') return;
     elapsedMsRef.current = 0;
@@ -177,6 +180,9 @@ export const StatusModal: React.FC<Props> = (props) => {
     setCommentInput('');
     setOptimisticEmoji(undefined);
     setError('');
+    if (currentStatusId) {
+      onStatusViewedRef.current?.(currentStatusId);
+    }
   }, [props.mode, viewIndex, currentStatusId]);
 
   // Subscribe to real-time reactions & comments for the active status

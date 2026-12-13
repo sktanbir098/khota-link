@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#080a0f" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -18,13 +18,119 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <script>
+      (function () {
+        try {
+          var picked = localStorage.getItem('kl_theme_user_picked') === '1';
+          var stored = localStorage.getItem('kl_theme');
+          var mode = picked && (stored === 'light' || stored === 'dark') ? stored : 'dark';
+          var root = document.documentElement;
+          if (mode === 'dark') {
+            root.classList.add('dark');
+            root.style.backgroundColor = '#080a0f';
+            root.style.colorScheme = 'dark';
+          } else {
+            root.classList.remove('dark');
+            root.style.backgroundColor = '#f6f8fc';
+            root.style.colorScheme = 'light';
+          }
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+          document.documentElement.style.backgroundColor = '#080a0f';
+        }
+      })();
+    </script>
+    <style>
+      #looply-boot-splash {
+        position: fixed;
+        inset: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #f6f8fc;
+      }
+      html.dark #looply-boot-splash {
+        background: #080a0f;
+      }
+      #looply-boot-splash .boot-badge {
+        width: 60px;
+        height: 60px;
+        border-radius: 19px;
+        background: #0f141e;
+        border: 1px solid rgba(30, 41, 59, 0.8);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 20px 25px -5px rgba(15, 23, 42, 0.2), 0 8px 10px -6px rgba(15, 23, 42, 0.1);
+      }
+      html.dark #looply-boot-splash .boot-badge {
+        background: #141924;
+        border-color: rgba(255, 255, 255, 0.15);
+        box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.6);
+      }
+    </style>
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500&family=Manrope:wght@500;600;700;800&family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500&family=Manrope:wght@500;600;700;800&family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
   </head>
   <body class="bg-[#f6f8fc] text-slate-900 antialiased dark:bg-[#080a0f] dark:text-slate-100">
-    <div id="root"></div>
+    <div id="root">
+      <div id="looply-boot-splash" aria-hidden="true">
+        <div class="boot-badge">
+          <svg width="40" height="40" viewBox="0 0 64 64" fill="#ffffff" xmlns="http://www.w3.org/2000/svg">
+            <circle cx="32.0" cy="20.8" r="1.37"/>
+            <circle cx="38.58" cy="22.94" r="1.55"/>
+            <circle cx="42.65" cy="28.54" r="1.89"/>
+            <circle cx="42.65" cy="35.46" r="2.27"/>
+            <circle cx="38.58" cy="41.06" r="2.52"/>
+            <circle cx="32.0" cy="43.2" r="2.52"/>
+            <circle cx="25.42" cy="41.06" r="2.27"/>
+            <circle cx="21.35" cy="35.46" r="1.89"/>
+            <circle cx="21.35" cy="28.54" r="1.55"/>
+            <circle cx="25.42" cy="22.94" r="1.37"/>
+            <circle cx="36.35" cy="14.53" r="1.53"/>
+            <circle cx="43.97" cy="18.56" r="1.75"/>
+            <circle cx="48.85" cy="25.66" r="2.09"/>
+            <circle cx="49.86" cy="34.22" r="2.46"/>
+            <circle cx="46.79" cy="42.26" r="2.78"/>
+            <circle cx="40.32" cy="47.96" r="2.94"/>
+            <circle cx="31.95" cy="50.0" r="2.91"/>
+            <circle cx="23.59" cy="47.92" r="2.69"/>
+            <circle cx="17.16" cy="42.19" r="2.35"/>
+            <circle cx="14.13" cy="34.12" r="1.98"/>
+            <circle cx="15.19" cy="25.57" r="1.67"/>
+            <circle cx="20.1" cy="18.49" r="1.49"/>
+            <circle cx="27.74" cy="14.51" r="1.45"/>
+            <circle cx="36.92" cy="7.28" r="1.22"/>
+            <circle cx="46.0" cy="11.05" r="1.39"/>
+            <circle cx="52.95" cy="18.0" r="1.65"/>
+            <circle cx="56.72" cy="27.08" r="1.97"/>
+            <circle cx="56.72" cy="36.92" r="2.29"/>
+            <circle cx="52.95" cy="46.0" r="2.55"/>
+            <circle cx="46.0" cy="52.95" r="2.72"/>
+            <circle cx="36.92" cy="56.72" r="2.74"/>
+            <circle cx="27.08" cy="56.72" r="2.63"/>
+            <circle cx="18.0" cy="52.95" r="2.4"/>
+            <circle cx="11.05" cy="46.0" r="2.1"/>
+            <circle cx="7.28" cy="36.92" r="1.77"/>
+            <circle cx="7.28" cy="27.08" r="1.48"/>
+            <circle cx="11.05" cy="18.0" r="1.27"/>
+            <circle cx="18.0" cy="11.05" r="1.17"/>
+            <circle cx="27.08" cy="7.28" r="1.15"/>
+          </svg>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

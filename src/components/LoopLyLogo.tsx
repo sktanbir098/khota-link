@@ -14,66 +14,69 @@ interface HalftoneDot {
   cx: number;
   cy: number;
   r: number;
-  ring: number;
 }
 
 // 3 concentric staggered halftone rings forming the LoopLy dotted "O" emblem
-const HALFTONE_DOTS: HalftoneDot[] = [
-  // Inner ring (10 dots)
-  { cx: 32.0, cy: 20.8, r: 1.37, ring: 0 },
-  { cx: 38.58, cy: 22.94, r: 1.55, ring: 0 },
-  { cx: 42.65, cy: 28.54, r: 1.89, ring: 0 },
-  { cx: 42.65, cy: 35.46, r: 2.27, ring: 0 },
-  { cx: 38.58, cy: 41.06, r: 2.52, ring: 0 },
-  { cx: 32.0, cy: 43.2, r: 2.52, ring: 0 },
-  { cx: 25.42, cy: 41.06, r: 2.27, ring: 0 },
-  { cx: 21.35, cy: 35.46, r: 1.89, ring: 0 },
-  { cx: 21.35, cy: 28.54, r: 1.55, ring: 0 },
-  { cx: 25.42, cy: 22.94, r: 1.37, ring: 0 },
-  // Middle ring (13 dots)
-  { cx: 36.35, cy: 14.53, r: 1.53, ring: 1 },
-  { cx: 43.97, cy: 18.56, r: 1.75, ring: 1 },
-  { cx: 48.85, cy: 25.66, r: 2.09, ring: 1 },
-  { cx: 49.86, cy: 34.22, r: 2.46, ring: 1 },
-  { cx: 46.79, cy: 42.26, r: 2.78, ring: 1 },
-  { cx: 40.32, cy: 47.96, r: 2.94, ring: 1 },
-  { cx: 31.95, cy: 50.0, r: 2.91, ring: 1 },
-  { cx: 23.59, cy: 47.92, r: 2.69, ring: 1 },
-  { cx: 17.16, cy: 42.19, r: 2.35, ring: 1 },
-  { cx: 14.13, cy: 34.12, r: 1.98, ring: 1 },
-  { cx: 15.19, cy: 25.57, r: 1.67, ring: 1 },
-  { cx: 20.1, cy: 18.49, r: 1.49, ring: 1 },
-  { cx: 27.74, cy: 14.51, r: 1.45, ring: 1 },
-  // Outer ring (16 dots)
-  { cx: 36.92, cy: 7.28, r: 1.22, ring: 2 },
-  { cx: 46.0, cy: 11.05, r: 1.39, ring: 2 },
-  { cx: 52.95, cy: 18.0, r: 1.65, ring: 2 },
-  { cx: 56.72, cy: 27.08, r: 1.97, ring: 2 },
-  { cx: 56.72, cy: 36.92, r: 2.29, ring: 2 },
-  { cx: 52.95, cy: 46.0, r: 2.55, ring: 2 },
-  { cx: 46.0, cy: 52.95, r: 2.72, ring: 2 },
-  { cx: 36.92, cy: 56.72, r: 2.74, ring: 2 },
-  { cx: 27.08, cy: 56.72, r: 2.63, ring: 2 },
-  { cx: 18.0, cy: 52.95, r: 2.4, ring: 2 },
-  { cx: 11.05, cy: 46.0, r: 2.1, ring: 2 },
-  { cx: 7.28, cy: 36.92, r: 1.77, ring: 2 },
-  { cx: 7.28, cy: 27.08, r: 1.48, ring: 2 },
-  { cx: 11.05, cy: 18.0, r: 1.27, ring: 2 },
-  { cx: 18.0, cy: 11.05, r: 1.17, ring: 2 },
-  { cx: 27.08, cy: 7.28, r: 1.15, ring: 2 },
+const RING_0_DOTS: HalftoneDot[] = [
+  { cx: 32.0, cy: 20.8, r: 1.37 },
+  { cx: 38.58, cy: 22.94, r: 1.55 },
+  { cx: 42.65, cy: 28.54, r: 1.89 },
+  { cx: 42.65, cy: 35.46, r: 2.27 },
+  { cx: 38.58, cy: 41.06, r: 2.52 },
+  { cx: 32.0, cy: 43.2, r: 2.52 },
+  { cx: 25.42, cy: 41.06, r: 2.27 },
+  { cx: 21.35, cy: 35.46, r: 1.89 },
+  { cx: 21.35, cy: 28.54, r: 1.55 },
+  { cx: 25.42, cy: 22.94, r: 1.37 },
+];
+
+const RING_1_DOTS: HalftoneDot[] = [
+  { cx: 36.35, cy: 14.53, r: 1.53 },
+  { cx: 43.97, cy: 18.56, r: 1.75 },
+  { cx: 48.85, cy: 25.66, r: 2.09 },
+  { cx: 49.86, cy: 34.22, r: 2.46 },
+  { cx: 46.79, cy: 42.26, r: 2.78 },
+  { cx: 40.32, cy: 47.96, r: 2.94 },
+  { cx: 31.95, cy: 50.0, r: 2.91 },
+  { cx: 23.59, cy: 47.92, r: 2.69 },
+  { cx: 17.16, cy: 42.19, r: 2.35 },
+  { cx: 14.13, cy: 34.12, r: 1.98 },
+  { cx: 15.19, cy: 25.57, r: 1.67 },
+  { cx: 20.1, cy: 18.49, r: 1.49 },
+  { cx: 27.74, cy: 14.51, r: 1.45 },
+];
+
+const RING_2_DOTS: HalftoneDot[] = [
+  { cx: 36.92, cy: 7.28, r: 1.22 },
+  { cx: 46.0, cy: 11.05, r: 1.39 },
+  { cx: 52.95, cy: 18.0, r: 1.65 },
+  { cx: 56.72, cy: 27.08, r: 1.97 },
+  { cx: 56.72, cy: 36.92, r: 2.29 },
+  { cx: 52.95, cy: 46.0, r: 2.55 },
+  { cx: 46.0, cy: 52.95, r: 2.72 },
+  { cx: 36.92, cy: 56.72, r: 2.74 },
+  { cx: 27.08, cy: 56.72, r: 2.63 },
+  { cx: 18.0, cy: 52.95, r: 2.4 },
+  { cx: 11.05, cy: 46.0, r: 2.1 },
+  { cx: 7.28, cy: 36.92, r: 1.77 },
+  { cx: 7.28, cy: 27.08, r: 1.48 },
+  { cx: 11.05, cy: 18.0, r: 1.27 },
+  { cx: 18.0, cy: 11.05, r: 1.17 },
+  { cx: 27.08, cy: 7.28, r: 1.15 },
 ];
 
 /**
  * Concentric halftone dotted "O" emblem shared across App Icon, wordmark "o", and splash.
+ * Uses 3 GPU-composited ring <g> elements instead of 39 per-circle JS tweens for 60fps mobile launch.
  */
 const DotLoopMark: React.FC<{
   animated?: boolean;
-  delayBase?: number;
   tone?: 'icon' | 'wordmark';
   className?: string;
-}> = ({ animated = false, delayBase = 0.04, tone = 'icon', className = 'w-6 h-6' }) => {
+}> = React.memo(({ animated = false, tone = 'icon', className = 'w-6 h-6' }) => {
   const shouldReduceMotion = useReducedMotion();
   const runBloom = animated && !shouldReduceMotion;
+  const fill = tone === 'wordmark' ? 'currentColor' : '#ffffff';
 
   return (
     <svg
@@ -83,36 +86,26 @@ const DotLoopMark: React.FC<{
       className={className}
       aria-hidden="true"
     >
-      {HALFTONE_DOTS.map((dot, idx) =>
-        runBloom ? (
-          <motion.circle
-            key={idx}
-            cx={dot.cx}
-            cy={dot.cy}
-            r={dot.r}
-            fill={tone === 'wordmark' ? 'currentColor' : '#ffffff'}
-            initial={{ scale: 0.2, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            transition={{
-              duration: 0.34,
-              delay: delayBase + dot.ring * 0.055 + (idx % 6) * 0.012,
-              ease: EASE_FLUID,
-            }}
-            style={{ transformOrigin: `${dot.cx}px ${dot.cy}px` }}
-          />
-        ) : (
-          <circle
-            key={idx}
-            cx={dot.cx}
-            cy={dot.cy}
-            r={dot.r}
-            fill={tone === 'wordmark' ? 'currentColor' : '#ffffff'}
-          />
-        )
-      )}
+      <g className={runBloom ? 'looply-ring-0' : undefined}>
+        {RING_0_DOTS.map((dot, idx) => (
+          <circle key={idx} cx={dot.cx} cy={dot.cy} r={dot.r} fill={fill} />
+        ))}
+      </g>
+      <g className={runBloom ? 'looply-ring-1' : undefined}>
+        {RING_1_DOTS.map((dot, idx) => (
+          <circle key={idx} cx={dot.cx} cy={dot.cy} r={dot.r} fill={fill} />
+        ))}
+      </g>
+      <g className={runBloom ? 'looply-ring-2' : undefined}>
+        {RING_2_DOTS.map((dot, idx) => (
+          <circle key={idx} cx={dot.cx} cy={dot.cy} r={dot.r} fill={fill} />
+        ))}
+      </g>
     </svg>
   );
-};
+});
+
+DotLoopMark.displayName = 'DotLoopMark';
 
 export const LaunchSplash: React.FC<{ visible: boolean; onDismiss?: () => void }> = ({
   visible,
@@ -124,11 +117,11 @@ export const LaunchSplash: React.FC<{ visible: boolean; onDismiss?: () => void }
         key="looply-launch-splash"
         initial={{ opacity: 1 }}
         animate={{ opacity: 1 }}
-        exit={{ opacity: 0, scale: 1.015 }}
-        transition={{ duration: 0.28, ease: EASE_FLUID }}
+        exit={{ opacity: 0, scale: 1.01 }}
+        transition={{ duration: 0.18, ease: EASE_FLUID }}
         onClick={onDismiss}
         role="presentation"
-        className="fixed inset-0 z-[120] flex flex-col items-center justify-center bg-[#f6f8fc] dark:bg-[#080a0f] p-6 select-none"
+        className="fixed inset-0 z-[120] flex flex-col items-center justify-center bg-[#f6f8fc] dark:bg-[#080a0f] p-6 select-none will-change-[opacity,transform]"
       >
         <LoopLyLogo variant="splash" />
       </motion.div>
@@ -136,7 +129,7 @@ export const LaunchSplash: React.FC<{ visible: boolean; onDismiss?: () => void }
   </AnimatePresence>
 );
 
-export const LoopLyLogo: React.FC<Props> = ({
+export const LoopLyLogo: React.FC<Props> = React.memo(({
   variant = 'compact',
   className = '',
   wordmarkDotClassName,
@@ -149,80 +142,63 @@ export const LoopLyLogo: React.FC<Props> = ({
     return (
       <div className={`relative inline-flex items-center justify-center select-none ${className}`}>
         <div className="relative flex items-center">
-          {/* Phase 1: Dotted-O App Icon lands cleanly on top (z-20) */}
-          <motion.div
-            initial={shouldReduceMotion ? false : { scale: 0.68, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            transition={{ duration: 0.38, ease: EASE_FLUID }}
+          {/* App Icon Emblem with multi-layered shadow & crisp inner backdrop highlight */}
+          <div
             className={`relative z-20 ${
               isSplash ? 'w-16 h-16' : 'w-14 h-14'
-            } flex items-center justify-center shrink-0`}
+            } flex items-center justify-center shrink-0 ${
+              shouldReduceMotion ? '' : 'looply-emblem-enter'
+            }`}
           >
-            {/* Subtle crisp halo */}
-            <motion.div
-              initial={shouldReduceMotion ? false : { scale: 0.85, opacity: 0 }}
-              animate={{ scale: [0.92, 1.14, 1], opacity: [0, 0.24, 0.14] }}
-              transition={{ duration: 0.8, ease: 'easeOut' }}
-              className="absolute inset-0 rounded-2xl bg-[var(--looply-accent-soft)] blur-[2px]"
-            />
-
-            <motion.div
-              initial={shouldReduceMotion ? false : { rotate: -14, scale: 0.86 }}
-              animate={{ rotate: 0, scale: 1 }}
-              whileHover={isSplash ? undefined : { rotate: -6, scale: 1.05 }}
-              transition={{ duration: 0.44, ease: EASE_FLUID }}
+            <div
               className={`relative ${
                 isSplash ? 'w-15 h-15 rounded-[19px]' : 'w-13 h-13 rounded-2xl'
-              } bg-[#0f141e] dark:bg-[#141924] border border-slate-800/80 dark:border-white/15 shadow-xl shadow-slate-900/20 dark:shadow-black/60 flex items-center justify-center overflow-hidden`}
+              } bg-[#0f141e] dark:bg-[#141924] border border-slate-700/80 dark:border-white/15 ring-1 ring-inset ring-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_4px_10px_rgba(15,23,42,0.22),0_14px_28px_-8px_rgba(15,23,42,0.34)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_6px_14px_rgba(0,0,0,0.45),0_18px_36px_-10px_rgba(0,0,0,0.72)] flex items-center justify-center overflow-hidden`}
             >
+              {isSplash && !shouldReduceMotion && (
+                <span
+                  aria-hidden="true"
+                  className="looply-sheen-sweep absolute inset-y-0 w-7 bg-gradient-to-r from-transparent via-white/20 to-transparent pointer-events-none"
+                />
+              )}
               <DotLoopMark
-                animated
+                animated={!shouldReduceMotion}
                 tone="icon"
                 className={isSplash ? 'w-10 h-10' : 'w-9 h-9'}
               />
-            </motion.div>
-          </motion.div>
+            </div>
+          </div>
 
-          {/* Phase 2: "LoopLy" wordmark slides smoothly out FROM BEHIND the z-20 App Icon */}
-          <motion.div
-            initial={shouldReduceMotion ? false : { maxWidth: 0, opacity: 0 }}
-            animate={{ maxWidth: 280, opacity: 1 }}
-            transition={{ duration: 0.5, delay: 0.28, ease: EASE_FLUID }}
-            className="relative z-10 overflow-hidden flex items-center -ml-2.5"
-          >
+          {/* Wordmark emerges smoothly from behind the z-20 emblem using GPU transform + opacity only */}
+          <div className="relative z-10 overflow-hidden flex items-center -ml-3 pl-1">
             <div className="pl-5 pr-1 flex flex-col whitespace-nowrap">
-              <motion.span
-                initial={shouldReduceMotion ? false : { x: -120, opacity: 0 }}
-                animate={{ x: 0, opacity: 1 }}
-                transition={{ duration: 0.52, delay: 0.3, ease: EASE_FLUID }}
+              <span
                 className={`font-display font-bold tracking-tight leading-none inline-flex items-baseline ${
                   isSplash ? 'text-[32px] sm:text-[36px]' : 'text-[26px] sm:text-[28px]'
-                }`}
+                } ${shouldReduceMotion ? '' : 'looply-wordmark-enter'}`}
               >
                 <span className="text-slate-900 dark:text-slate-100 inline-flex items-center">
                   <span>L</span>
                   <DotLoopMark
-                    animated
-                    delayBase={0.42}
+                    animated={false}
                     tone="wordmark"
                     className="inline-block w-[0.74em] h-[0.74em] mx-[0.025em] translate-y-[0.04em] shrink-0"
                   />
                   <span>op</span>
                 </span>
                 <span className="text-[var(--looply-accent-text)]">Ly</span>
-              </motion.span>
-              <motion.span
-                initial={shouldReduceMotion ? false : { x: -64, opacity: 0 }}
-                animate={{ x: 0, opacity: 1 }}
-                transition={{ duration: 0.38, delay: 0.48, ease: EASE_FLUID }}
+              </span>
+              <span
                 className={`${
                   isSplash ? 'text-xs mt-1.5' : 'text-[11px] mt-1'
-                } font-medium text-slate-500 dark:text-slate-400 tracking-wide`}
+                } font-medium text-slate-500 dark:text-slate-400 tracking-wide ${
+                  shouldReduceMotion ? '' : 'looply-subline-enter'
+                }`}
               >
                 Instant · Direct · Secure
-              </motion.span>
+              </span>
             </div>
-          </motion.div>
+          </div>
         </div>
       </div>
     );
@@ -230,17 +206,14 @@ export const LoopLyLogo: React.FC<Props> = ({
 
   return (
     <span className={`inline-flex items-center gap-2.5 select-none ${className}`}>
-      <motion.span
-        whileHover={{ scale: 1.06, rotate: -6 }}
-        whileTap={{ scale: 0.94 }}
-        transition={{ type: 'spring', stiffness: 420, damping: 22 }}
+      <span
         className={`w-8 h-8 rounded-xl ${
           iconBgClassName ||
-          'bg-[#0f141e] dark:bg-[#141924] border border-slate-800/80 dark:border-white/15 shadow-sm'
-        } flex items-center justify-center shrink-0`}
+          'bg-[#0f141e] dark:bg-[#141924] border border-slate-700/80 dark:border-white/15 ring-1 ring-inset ring-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_2px_6px_rgba(15,23,42,0.16)]'
+        } flex items-center justify-center shrink-0 transition-transform duration-150 active:scale-95`}
       >
         <DotLoopMark tone="icon" className="w-5.5 h-5.5" />
-      </motion.span>
+      </span>
       <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap inline-flex items-baseline">
         <span className="text-slate-900 dark:text-slate-100 inline-flex items-center">
           <span>L</span>
@@ -257,4 +230,6 @@ export const LoopLyLogo: React.FC<Props> = ({
       </span>
     </span>
   );
-};
+});
+
+LoopLyLogo.displayName = 'LoopLyLogo';

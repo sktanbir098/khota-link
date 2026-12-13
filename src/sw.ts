@@ -1,9 +1,14 @@
 import { clientsClaim } from 'workbox-core';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
-import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
+import {
+  cleanupOutdatedCaches,
+  createHandlerBoundToURL,
+  matchPrecache,
+  precacheAndRoute,
+} from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
-import { CacheFirst, StaleWhileRevalidate } from 'workbox-strategies';
+import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies';
 
 interface SwAction {
   action: string;
@@ -456,16 +461,117 @@ const rawManifest = self.__WB_MANIFEST;
 const wbManifest = Array.isArray(rawManifest) ? rawManifest : [];
 precacheAndRoute(wbManifest);
 
-const hasIndexPrecache = wbManifest.some(
+const indexEntry = wbManifest.find(
   (entry) => entry.url === '/index.html' || entry.url === 'index.html'
 );
-if (hasIndexPrecache) {
-  registerRoute(
-    new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-      denylist: [/^\/api\//, /^\/ws\//, /^\/downloads\//],
-    })
+
+const runtimePagesStrategy = new NetworkFirst({
+  cacheName: 'looply-pages-v1',
+  networkTimeoutSeconds: 2.5,
+  plugins: [
+    new CacheableResponsePlugin({
+      statuses: [0, 200],
+    }),
+    new ExpirationPlugin({
+      maxEntries: 15,
+      maxAgeSeconds: 60 * 60 * 24 * 30,
+    }),
+  ],
+});
+
+// Warm root shell into runtime cache on install so even dev-sw reloads offline
+sw.addEventListener('install', (event: Event) => {
+  const extEvent = event as SwExtendableEvent;
+  extEvent.waitUntil(
+    caches
+      .open('looply-pages-v1')
+      .then((cache) =>
+        Promise.allSettled([cache.add('/'), cache.add('/index.html'), cache.add('/icon.svg')])
+      )
+      .catch(() => {})
   );
-}
+});
+
+const precachedNavHandler = indexEntry ? createHandlerBoundToURL(indexEntry.url) : null;
+
+registerRoute(
+  new NavigationRoute(
+    async (options) => {
+      if (precachedNavHandler) {
+        try {
+          return await precachedNavHandler(options);
+        } catch {
+          const direct =
+            (await matchPrecache(indexEntry!.url)) ||
+            (await caches.match('/index.html')) ||
+            (await caches.match('/'));
+          if (direct) return direct;
+        }
+      }
+      try {
+        const res = await runtimePagesStrategy.handle(options);
+        if (res) return res;
+      } catch {
+        // Fallback below
+      }
+      return (
+        (await caches.match('/index.html')) ||
+        (await caches.match('/')) ||
+        Response.error()
+      );
+    },
+    {
+      denylist: [/^\/api\//, /^\/ws\//, /^\/downloads\//, /^\/\.netlify\//, /^\/firebase-messaging-sw\.js$/],
+    }
+  )
+);
+
+registerRoute(
+  ({ request, url }) =>
+    url.origin === self.location.origin &&
+    (request.destination === 'script' ||
+      request.destination === 'style' ||
+      request.destination === 'worker' ||
+      request.destination === 'manifest') &&
+    !url.pathname.startsWith('/api/') &&
+    !url.pathname.startsWith('/ws/') &&
+    !url.pathname.startsWith('/downloads/') &&
+    url.pathname !== '/sw.js' &&
+    url.pathname !== '/dev-sw.js' &&
+    url.pathname !== '/firebase-messaging-sw.js',
+  new StaleWhileRevalidate({
+    cacheName: 'looply-assets-v1',
+    plugins: [
+      new CacheableResponsePlugin({
+        statuses: [0, 200],
+      }),
+      new ExpirationPlugin({
+        maxEntries: 140,
+        maxAgeSeconds: 60 * 60 * 24 * 30,
+      }),
+    ],
+  })
+);
+
+registerRoute(
+  ({ request, url }) =>
+    url.origin === self.location.origin &&
+    request.destination === 'image' &&
+    !url.pathname.startsWith('/api/') &&
+    !url.pathname.startsWith('/downloads/'),
+  new StaleWhileRevalidate({
+    cacheName: 'looply-images-v1',
+    plugins: [
+      new CacheableResponsePlugin({
+        statuses: [0, 200],
+      }),
+      new ExpirationPlugin({
+        maxEntries: 80,
+        maxAgeSeconds: 60 * 60 * 24 * 30,
+      }),
+    ],
+  })
+);
 
 registerRoute(
   ({ url }) => url.origin === 'https://fonts.googleapis.com',

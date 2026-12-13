@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowLeft, KeyRound, Loader2, Mail, MessageSquare, Search, UserCheck, X } from 'lucide-react';
+import { ArrowLeft, KeyRound, Mail, MessageSquare, Search, UserCheck, X } from 'lucide-react';
 import {
   formatFriendlyError,
   getInstantLocalUserMatches,
@@ -12,6 +12,7 @@ import {
 } from '../lib/chatService';
 import { t } from '../lib/i18n';
 import { AppLanguage, ChatRoom, UserPublicProfile, UserSearchResult } from '../types/chat';
+import { LoopLyDotsWave, RadarSearchLoader } from './UniqueLoaders';
 import { UserAvatar } from './UserAvatar';
 
 interface Props {
@@ -353,10 +354,7 @@ export const ConnectModal: React.FC<Props> = ({
               )}
 
               {searchingPeople && peopleResults.length === 0 && (
-                <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <Loader2 className="w-4 h-4 animate-spin text-[var(--looply-accent-text)]" />
-                  <span>{t(lang, 'searchingPeople')}</span>
-                </div>
+                <RadarSearchLoader label={t(lang, 'searchingPeople')} />
               )}
 
               {trimmedQueryLen >= 3 && !searchingPeople && peopleResults.length === 0 && (
@@ -430,7 +428,7 @@ export const ConnectModal: React.FC<Props> = ({
                           className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
                         >
                           {isBusy ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <LoopLyDotsWave size="sm" />
                           ) : (
                             <MessageSquare className="w-3.5 h-3.5" />
                           )}

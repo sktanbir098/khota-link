@@ -46,6 +46,7 @@ import {
 } from '../lib/webrtc';
 import {
   getOrCreateLocalWifiUid,
+  isNativeApkRuntime,
   startWifiLanSession,
   WifiLanPeer,
   WifiLanSession,
@@ -83,9 +84,13 @@ export const BluetoothNearbyPanel: React.FC<Props> = ({
   onClose,
 }) => {
   const isOnline = useOnlineStatus();
-  const [subMode, setSubMode] = useState<'wifi' | 'nearby' | 'bluetooth'>(
-    initialNearbyCode || initialOfflineCode ? 'nearby' : initialMode
-  );
+  const [subMode, setSubMode] = useState<'wifi' | 'nearby' | 'bluetooth'>(() => {
+    if (initialNearbyCode || initialOfflineCode) return 'nearby';
+    const browserOffline =
+      typeof navigator !== 'undefined' && navigator.onLine === false && !isNativeApkRuntime();
+    if (browserOffline && initialMode === 'wifi') return 'nearby';
+    return initialMode;
+  });
   const [pairingKind, setPairingKind] = useState<'offline' | 'online'>(() => {
     if (initialNearbyCode) return 'online';
     if (initialOfflineCode) return 'offline';
@@ -1192,6 +1197,19 @@ export const BluetoothNearbyPanel: React.FC<Props> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {!wifiNativeSupported && !isOnline && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPairingKind('offline');
+                      setSubMode('nearby');
+                    }}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                  >
+                    <QrCode className="w-3.5 h-3.5 shrink-0" />
+                    <span>{lang === 'bn' ? 'অফলাইন QR খুলুন' : 'Use Offline QR'}</span>
+                  </button>
+                )}
                 {(wifiNativeSupported || isOnline) && (
                   <button
                     type="button"

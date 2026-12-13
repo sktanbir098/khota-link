@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import {
   ArrowLeft,
   Ban,
@@ -23,7 +23,6 @@ import {
   HardDrive,
   ImagePlus,
   KeyRound,
-  Loader2,
   Lock,
   LogOut,
   Mail,
@@ -116,6 +115,7 @@ import { AvatarCropModal } from './AvatarCropModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { PolicyTab } from './LegalPolicyModal';
 import { PWAInstallButton } from './PWAInstallButton';
+import { LoopLyDotsWave } from './UniqueLoaders';
 import { UserAvatar } from './UserAvatar';
 import { VersionSyncOverlay } from './VersionSyncOverlay';
 
@@ -213,21 +213,34 @@ const AnimatedSwitch: React.FC<AnimatedSwitchProps> = ({ checked, onToggle, labe
     aria-checked={checked}
     aria-label={label}
     onClick={onToggle}
-    className={`relative w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-      checked ? 'bg-[var(--looply-accent)]' : 'bg-slate-300 dark:bg-[#1e2638]'
+    className={`relative w-12 h-7 rounded-full p-0.5 border transition-colors duration-150 shrink-0 active:scale-95 ${
+      checked
+        ? 'bg-[var(--looply-accent)] border-white/20 shadow-[inset_0_1px_1px_rgba(0,0,0,0.12),0_2px_6px_-2px_rgba(37,99,235,0.45)]'
+        : 'bg-slate-200 dark:bg-[#1e2638] border-slate-300/80 dark:border-white/[0.1] shadow-[inset_0_1px_2px_rgba(15,23,42,0.1)]'
     }`}
   >
-    <motion.span
-      layout
-      transition={{ type: 'spring', stiffness: 500, damping: 32 }}
-      className={`block w-5 h-5 rounded-full shadow-sm ${
-        checked ? 'ml-auto bg-[var(--looply-accent-fg)]' : 'mr-auto bg-white dark:bg-slate-400'
+    <span
+      className={`block w-[22px] h-[22px] rounded-full shadow-[0_1px_3px_rgba(0,0,0,0.28)] transition-transform duration-150 ${
+        checked
+          ? 'translate-x-5 bg-[var(--looply-accent-fg)]'
+          : 'translate-x-0 bg-white dark:bg-slate-300'
       }`}
     />
   </button>
 );
 
-export const ProfileModal: React.FC<Props> = ({
+const cachedAdminStatusByUid = new Map<
+  string,
+  {
+    isAdmin: boolean;
+    currentVersion: string;
+    releaseNote: string;
+    totalDeviceCount?: number;
+    oldDeviceCount?: number;
+  }
+>();
+
+export const ProfileModal: React.FC<Props> = React.memo(({
   isOpen,
   initialTab = 'profile',
   lang,
@@ -370,7 +383,7 @@ export const ProfileModal: React.FC<Props> = ({
     releaseNote: string;
     totalDeviceCount?: number;
     oldDeviceCount?: number;
-  } | null>(null);
+  } | null>(() => cachedAdminStatusByUid.get(publicProfile.uid) || null);
   const [reminderNoteDraft, setReminderNoteDraft] = useState('');
   const [sendingReminder, setSendingReminder] = useState(false);
   const [reminderFeedback, setReminderFeedback] = useState<{
@@ -388,19 +401,25 @@ export const ProfileModal: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (!isOpen || activeTab !== 'settings' || !firebaseUser) return;
+    if (!isOpen || activeTab !== 'settings' || settingsSection !== 'menu' || !firebaseUser) return;
     let cancelled = false;
-    void fetchAppVersionAdminStatus(firebaseUser).then((status) => {
-      if (cancelled) return;
-      setAdminStatus(status);
-      if (status?.releaseNote) {
-        setReminderNoteDraft((prev) => prev || status.releaseNote);
-      }
-    });
+    const timer = window.setTimeout(() => {
+      void fetchAppVersionAdminStatus(firebaseUser).then((status) => {
+        if (cancelled) return;
+        if (status) {
+          cachedAdminStatusByUid.set(firebaseUser.uid, status);
+        }
+        setAdminStatus(status);
+        if (status?.releaseNote) {
+          setReminderNoteDraft((prev) => prev || status.releaseNote);
+        }
+      });
+    }, 280);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [isOpen, activeTab, firebaseUser]);
+  }, [isOpen, activeTab, settingsSection, firebaseUser]);
 
   const handleSendOldVersionReminder = useCallback(async () => {
     if (!firebaseUser || sendingReminder) return;
@@ -522,7 +541,6 @@ export const ProfileModal: React.FC<Props> = ({
       setPendingCropBlob(null);
       setWorldLangOpen(false);
       setLangSearch('');
-      void refreshDevicePermissionsAndStorage();
     }
   }, [
     isOpen,
@@ -537,8 +555,16 @@ export const ProfileModal: React.FC<Props> = ({
     publicProfile.searchable,
     privateInfo.readReceiptsEnabled,
     lang,
-    refreshDevicePermissionsAndStorage,
   ]);
+
+  // Only query browser permissions & storage quota when user actually navigates to Notifications & Storage
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'settings' || settingsSection !== 'notifications') return;
+    const permTimer = window.setTimeout(() => {
+      void refreshDevicePermissionsAndStorage();
+    }, 220);
+    return () => window.clearTimeout(permTimer);
+  }, [isOpen, activeTab, settingsSection, refreshDevicePermissionsAndStorage]);
 
   if (!isOpen) return null;
 
@@ -799,17 +825,21 @@ export const ProfileModal: React.FC<Props> = ({
   ];
 
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.14 }}
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/65 backdrop-blur-xs transition-opacity duration-150"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/55"
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.97, y: 18 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.97, y: 14 }}
-        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+        initial={{ opacity: 0, y: 18 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: 14 }}
+        transition={{ duration: 0.17, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md glass-panel rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl shadow-slate-900/20 dark:shadow-black/65 max-h-[90dvh] sm:max-h-[85dvh] flex flex-col mobile-sheet-safe"
+        className="w-full max-w-md glass-panel border rounded-t-[28px] sm:rounded-[28px] overflow-hidden max-h-[90dvh] sm:max-h-[85dvh] flex flex-col mobile-sheet-safe will-change-transform"
       >
         <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
           <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
@@ -821,7 +851,7 @@ export const ProfileModal: React.FC<Props> = ({
               type="button"
               onClick={onClose}
               aria-label={t(lang, 'backBtn')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-slate-100 dark:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08] hover:bg-slate-200/80 dark:hover:bg-[#1f2738] text-slate-700 dark:text-slate-100 shrink-0 transition-colors"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl settings-btn-secondary text-slate-700 dark:text-slate-100 shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
@@ -833,15 +863,15 @@ export const ProfileModal: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] shrink-0"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl settings-btn-secondary text-slate-500 dark:text-slate-300 shrink-0"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4.5 h-4.5" />
           </button>
         </div>
 
-        {/* Animated 3-Tab Switcher */}
+        {/* Fast 3-Tab Switcher */}
         <div className="px-4 sm:px-6 pt-3 sm:pt-4 shrink-0">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
+          <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-[#0b0e15] border border-slate-200/85 dark:border-white/[0.09] shadow-[inset_0_1px_2px_rgba(15,23,42,0.06)]">
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -855,20 +885,13 @@ export const ProfileModal: React.FC<Props> = ({
                       setSettingsSection('menu');
                     }
                   }}
-                  className={`relative min-h-[38px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap z-10 ${
+                  className={`relative min-h-[40px] px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-[background-color,color,box-shadow,transform] duration-150 active:scale-[0.97] whitespace-nowrap ${
                     active
-                      ? 'text-[var(--looply-accent-text)]'
+                      ? 'settings-btn-secondary text-[var(--looply-accent-text)]'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="profileModalTabIndicator"
-                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                      className="absolute inset-0 rounded-lg bg-white dark:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08] shadow-sm -z-10"
-                    />
-                  )}
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <Icon className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${active ? 'scale-105' : ''}`} />
                   <span>{tab.label}</span>
                 </button>
               );
@@ -877,19 +900,11 @@ export const ProfileModal: React.FC<Props> = ({
         </div>
 
         <form onSubmit={handleSave} className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
-            <AnimatePresence mode="wait">
+          <div className="flex-1 min-h-0 settings-scroll-body p-4 sm:p-6 space-y-4">
               {activeTab === 'profile' && (
-                <motion.div
-                  key="tab-profile"
-                  initial={{ opacity: 0, x: -8 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 8 }}
-                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  className="space-y-4"
-                >
+                <div className="space-y-4">
                   {/* Editable Profile Avatar & Bio Card */}
-                  <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3.5">
+                  <div className="p-4 rounded-2xl surface-depth-card space-y-3.5">
                     <div className="flex items-center gap-3.5">
                       <div className="relative shrink-0">
                         {photoUrl && onPreviewPhoto ? (
@@ -926,8 +941,8 @@ export const ProfileModal: React.FC<Props> = ({
                           />
                         )}
                         {photoBusy && (
-                          <div className="absolute inset-0 rounded-full bg-black/50 flex items-center justify-center text-white">
-                            <Loader2 className="w-5 h-5 animate-spin" />
+                          <div className="absolute inset-0 rounded-full bg-black/55 flex items-center justify-center text-white">
+                            <LoopLyDotsWave size="md" />
                           </div>
                         )}
                       </div>
@@ -964,7 +979,7 @@ export const ProfileModal: React.FC<Props> = ({
                         type="button"
                         disabled={photoBusy}
                         onClick={() => avatarFileInputRef.current?.click()}
-                        className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+                        className="min-h-[40px] px-3.5 rounded-xl settings-btn-primary disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <Upload className="w-3.5 h-3.5" />
                         <span>{t(lang, 'uploadPhotoFileBtn')}</span>
@@ -973,7 +988,7 @@ export const ProfileModal: React.FC<Props> = ({
                         type="button"
                         disabled={photoBusy}
                         onClick={() => setAvatarCameraOpen(true)}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#181e2c] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#1f2738] text-slate-800 dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <Camera className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                         <span>{t(lang, 'takePhotoNow')}</span>
@@ -984,7 +999,7 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={photoBusy}
                             onClick={() => void handleOpenCropCurrentPhoto()}
-                            className="min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-[#181e2c] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#1f2738] text-slate-800 dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                            className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                           >
                             <Crop className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                             <span>{t(lang, 'cropExistingPhotoBtn')}</span>
@@ -993,7 +1008,7 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={photoBusy}
                             onClick={() => void handleRemovePhoto()}
-                            className="min-h-[36px] px-2.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 text-rose-600 dark:text-rose-400 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                            className="min-h-[40px] px-3.5 rounded-xl settings-btn-danger text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>{t(lang, 'resetPhotoBtn')}</span>
@@ -1040,41 +1055,24 @@ export const ProfileModal: React.FC<Props> = ({
                       <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         {t(lang, 'bioPresetsLabel')}:
                       </span>
-                      <div className="p-1.5 rounded-xl bg-slate-100 dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] flex flex-wrap gap-1.5">
+                      <div className="p-2 rounded-2xl bg-slate-100/90 dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] flex flex-wrap gap-1.5">
                         {bioPresets.map((preset) => {
                           const isActive = bio === preset;
                           return (
-                            <motion.button
+                            <button
                               key={preset}
                               type="button"
-                              whileHover={{ scale: 1.03 }}
-                              whileTap={{ scale: 0.93 }}
-                              transition={{ type: 'spring', stiffness: 500, damping: 28 }}
                               onClick={() => setBio(preset)}
                               aria-pressed={isActive}
-                              className={`relative z-10 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
+                              className={`min-h-[36px] px-3 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ${
                                 isActive
-                                  ? 'text-[var(--looply-accent-fg)]'
-                                  : 'bg-white/85 dark:bg-[#141924] text-slate-700 dark:text-slate-400 border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)]'
+                                  ? 'settings-btn-primary'
+                                  : 'settings-btn-secondary text-slate-700 dark:text-slate-300'
                               }`}
                             >
-                              {isActive && (
-                                <motion.span
-                                  layoutId="profileBioPresetToggle"
-                                  transition={{ type: 'spring', stiffness: 460, damping: 30, mass: 0.75 }}
-                                  className="absolute inset-0 rounded-lg bg-[var(--looply-accent)] shadow-sm -z-10"
-                                />
-                              )}
-                              <motion.span
-                                animate={{
-                                  scale: isActive ? 1 : 0.75,
-                                  backgroundColor: isActive ? '#34d399' : '#94a3b8',
-                                }}
-                                transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                              />
+                              {isActive && <Check className="w-3 h-3 shrink-0" />}
                               <span>{preset}</span>
-                            </motion.button>
+                            </button>
                           );
                         })}
                       </div>
@@ -1082,7 +1080,7 @@ export const ProfileModal: React.FC<Props> = ({
                   </div>
 
                   {/* Invite Friends Card */}
-                  <div className="p-3.5 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] space-y-2.5">
+                  <div className="p-4 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_6px_16px_-8px_rgba(37,99,235,0.18)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_8px_20px_-8px_rgba(0,0,0,0.5)] space-y-3">
                     <div className="flex items-start gap-2.5">
                       <UserPlus className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
                       <div className="min-w-0">
@@ -1098,7 +1096,7 @@ export const ProfileModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => void handleCopyInviteLink()}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
+                        className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
                         {copiedInviteLink ? (
                           <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -1110,7 +1108,7 @@ export const ProfileModal: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => void handleShareInviteLink()}
-                        className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
+                        className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <Share2 className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                         <span>{t(lang, 'shareAppLink')}</span>
@@ -1122,7 +1120,7 @@ export const ProfileModal: React.FC<Props> = ({
                             onClose();
                             onOpenInviteModal();
                           }}
-                          className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs"
+                          className="min-h-[40px] px-3.5 rounded-xl settings-btn-primary text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                         >
                           <UserPlus className="w-3.5 h-3.5" />
                           <span>{t(lang, 'openInviteModalBtn')}</span>
@@ -1130,25 +1128,24 @@ export const ProfileModal: React.FC<Props> = ({
                       )}
                     </div>
                   </div>
-                </motion.div>
+                </div>
               )}
 
               {activeTab === 'settings' && (
-                <motion.div
-                  key={`tab-settings-${settingsSection}`}
-                  initial={{ opacity: 0, x: 8 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -8 }}
-                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  className="space-y-4"
-                >
+                <div className="space-y-4">
                   {settingsSection === 'menu' ? (
-                    <div className="space-y-3">
+                    <motion.div
+                      key="settings-menu-hub"
+                      initial={{ opacity: 0, x: -8 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                      className="space-y-3"
+                    >
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {t(lang, 'settingsHubSubtitle')}
                       </p>
 
-                      <div className="rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] divide-y divide-slate-200/75 dark:divide-white/[0.06] overflow-hidden">
+                      <div className="rounded-2xl surface-depth-card divide-y divide-slate-200/75 dark:divide-white/[0.06] overflow-hidden">
                         {(
                           [
                             {
@@ -1201,12 +1198,12 @@ export const ProfileModal: React.FC<Props> = ({
                               key={cat.id}
                               type="button"
                               onClick={() => setSettingsSection(cat.id)}
-                              className="w-full min-h-[66px] px-3.5 py-3 flex items-center gap-3 text-left hover:bg-white/80 dark:hover:bg-[#181e2c]/90 transition-colors"
+                              className="w-full min-h-[68px] px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/95 dark:hover:bg-[#192030] active:bg-slate-100/90 dark:active:bg-[#1e2638] active:scale-[0.99] transition-[transform,background-color] duration-100"
                             >
                               <span
-                                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${cat.iconClass}`}
+                                className={`w-11 h-11 rounded-xl border shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] flex items-center justify-center shrink-0 ${cat.iconClass}`}
                               >
-                                <Icon className="w-4.5 h-4.5" />
+                                <Icon className="w-[18px] h-[18px]" />
                               </span>
                               <div className="min-w-0 flex-1">
                                 <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -1216,7 +1213,9 @@ export const ProfileModal: React.FC<Props> = ({
                                   {cat.desc}
                                 </div>
                               </div>
-                              <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                              <span className="w-7 h-7 rounded-lg bg-white/85 dark:bg-[#0f131c] border border-slate-200/75 dark:border-white/[0.08] flex items-center justify-center shrink-0">
+                                <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-400" />
+                              </span>
                             </button>
                           );
                         })}
@@ -1226,10 +1225,10 @@ export const ProfileModal: React.FC<Props> = ({
                           onClick={() =>
                             void handleStartNewVersionSync(Boolean(pendingAppUpdate?.updateAvailable))
                           }
-                          className="w-full min-h-[66px] px-3.5 py-3 flex items-center gap-3 text-left hover:bg-white/80 dark:hover:bg-[#181e2c]/90 transition-colors"
+                          className="w-full min-h-[68px] px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-white/95 dark:hover:bg-[#192030] active:bg-slate-100/90 dark:active:bg-[#1e2638] active:scale-[0.99] transition-[transform,background-color] duration-100"
                         >
-                          <span className="w-10 h-10 rounded-xl border bg-cyan-500/12 text-cyan-600 dark:text-cyan-400 border-cyan-500/25 flex items-center justify-center shrink-0">
-                            <RefreshCw className="w-4.5 h-4.5" />
+                          <span className="w-11 h-11 rounded-xl border bg-cyan-500/12 text-cyan-600 dark:text-cyan-400 border-cyan-500/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] flex items-center justify-center shrink-0">
+                            <RefreshCw className="w-[18px] h-[18px]" />
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1253,15 +1252,17 @@ export const ProfileModal: React.FC<Props> = ({
                                 : t(lang, 'newVersionSyncDesc')}
                             </div>
                           </div>
-                          <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                          <span className="w-7 h-7 rounded-lg bg-white/85 dark:bg-[#0f131c] border border-slate-200/75 dark:border-white/[0.08] flex items-center justify-center shrink-0">
+                            <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-400" />
+                          </span>
                         </button>
                       </div>
 
                       {adminStatus?.isAdmin && (
-                        <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/75 dark:bg-[#141924]/70 p-3.5 space-y-2.5">
+                        <div className="rounded-2xl surface-depth-card p-3.5 space-y-2.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-8 h-8 rounded-lg bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
+                              <span className="w-9 h-9 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                                 <BellRing className="w-4 h-4" />
                               </span>
                               <div className="min-w-0">
@@ -1273,7 +1274,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 </div>
                               </div>
                             </div>
-                            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#0e121a] border border-slate-200/80 dark:border-white/[0.08] text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                            <span className="px-2 py-0.5 rounded-lg bg-white dark:bg-[#0e121a] border border-slate-200/80 dark:border-white/[0.08] text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0">
                               {t(lang, 'oldDevicesCountLabel')}: {adminStatus.oldDeviceCount ?? 0}
                             </span>
                           </div>
@@ -1284,17 +1285,17 @@ export const ProfileModal: React.FC<Props> = ({
                             onChange={(e) => setReminderNoteDraft(e.target.value)}
                             maxLength={140}
                             placeholder={t(lang, 'sendUpdateNotePlaceholder')}
-                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#0e121a] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]/40"
+                            className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#0e121a] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]/40"
                           />
 
                           <button
                             type="button"
                             disabled={sendingReminder}
                             onClick={() => void handleSendOldVersionReminder()}
-                            className="w-full min-h-[40px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-60 text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                            className="w-full min-h-[42px] px-3.5 rounded-xl settings-btn-primary disabled:opacity-60 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                           >
                             {sendingReminder ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <LoopLyDotsWave size="sm" />
                             ) : (
                               <Send className="w-3.5 h-3.5" />
                             )}
@@ -1314,15 +1315,21 @@ export const ProfileModal: React.FC<Props> = ({
                           )}
                         </div>
                       )}
-                    </div>
+                    </motion.div>
                   ) : (
-                    <>
+                    <motion.div
+                      key={`settings-sub-${settingsSection}`}
+                      initial={{ opacity: 0, x: 10 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                      className="space-y-4"
+                    >
                       {/* Category Sub-Header Back Bar */}
                       <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-white/[0.08]">
                         <button
                           type="button"
                           onClick={() => setSettingsSection('menu')}
-                          className="min-h-[38px] px-2.5 -ml-1 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs font-semibold text-[var(--looply-accent-text)] inline-flex items-center gap-1.5 transition-colors"
+                          className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold text-[var(--looply-accent-text)] inline-flex items-center gap-1.5"
                         >
                           <ArrowLeft className="w-4 h-4 shrink-0" />
                           <span>{t(lang, 'settingsBackBtn')}</span>
@@ -1345,7 +1352,7 @@ export const ProfileModal: React.FC<Props> = ({
                           <PWAInstallButton lang={lang} variant="card" />
 
                           {/* Free Real App & Android APK Download ($0) */}
-                          <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
+                          <div className="p-4 rounded-2xl surface-depth-card space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5 min-w-0">
                         <span className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -1368,10 +1375,10 @@ export const ProfileModal: React.FC<Props> = ({
                     <a
                       href="/api/download/apk"
                       download="LoopLy.apk"
-                      className="w-full p-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-between gap-3 shadow-sm shadow-emerald-600/20 transition-colors group"
+                      className="w-full p-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-between gap-3 border border-emerald-400/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_8px_20px_-6px_rgba(5,150,105,0.45)] active:scale-[0.985] transition-[transform,background-color] duration-150 group"
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-9 h-9 rounded-lg bg-white/20 flex items-center justify-center shrink-0">
+                        <span className="w-9 h-9 rounded-xl bg-white/20 border border-white/15 flex items-center justify-center shrink-0">
                           <Download className="w-4 h-4" />
                         </span>
                         <span className="min-w-0">
@@ -1383,12 +1390,12 @@ export const ProfileModal: React.FC<Props> = ({
                           </span>
                         </span>
                       </span>
-                      <span className="px-2.5 py-1 rounded-lg bg-white/20 text-[11px] font-bold shrink-0">
+                      <span className="px-2.5 py-1 rounded-xl bg-white/20 text-[11px] font-bold shrink-0">
                         .APK
                       </span>
                     </a>
 
-                    <div className="p-2.5 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="p-3 rounded-2xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
                         {t(lang, 'freeApkDirectInstallHint')}
                       </p>
@@ -1396,20 +1403,20 @@ export const ProfileModal: React.FC<Props> = ({
                         href={getPublicAppOrigin()}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[34px] px-3 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                        className="min-h-[38px] px-3.5 rounded-xl settings-btn-primary text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                         <span>{t(lang, 'openStandaloneBrowserBtn')}</span>
                       </a>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <a
                         href="/api/download/web-bundle"
                         download="looply-web-app.zip"
-                        className="p-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)] flex items-start gap-2.5 transition-colors group"
+                        className="p-3.5 rounded-2xl settings-btn-secondary hover:border-[var(--looply-accent-border)] flex items-start gap-2.5 group"
                       >
-                        <span className="w-8 h-8 rounded-lg bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
+                        <span className="w-9 h-9 rounded-xl bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                           <Download className="w-4 h-4" />
                         </span>
                         <span className="min-w-0 flex-1">
@@ -1425,9 +1432,9 @@ export const ProfileModal: React.FC<Props> = ({
                       <a
                         href="/api/download/android-apk-kit"
                         download="looply-android-apk-kit.zip"
-                        className="p-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)] flex items-start gap-2.5 transition-colors group"
+                        className="p-3.5 rounded-2xl settings-btn-secondary hover:border-[var(--looply-accent-border)] flex items-start gap-2.5 group"
                       >
-                        <span className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                        <span className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
                           <Package className="w-4 h-4" />
                         </span>
                         <span className="min-w-0 flex-1">
@@ -1442,7 +1449,7 @@ export const ProfileModal: React.FC<Props> = ({
                     </div>
 
                     {/* Auto-Sync Edits in Real App (OTA) */}
-                    <div className="p-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
+                    <div className="p-3.5 rounded-2xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
@@ -1472,7 +1479,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 value={otaUrl}
                                 onChange={(e) => setOtaUrl(e.target.value)}
                                 placeholder={getPublicAppOrigin()}
-                                className="flex-1 min-w-0 min-h-[34px] px-2.5 rounded-lg bg-slate-50 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
+                                className="flex-1 min-w-0 min-h-[38px] px-3 rounded-xl bg-slate-50 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                               />
                               <button
                                 type="button"
@@ -1485,7 +1492,7 @@ export const ProfileModal: React.FC<Props> = ({
                                   bridge?.checkOtaNow?.();
                                 }}
                                 disabled={otaSyncBusy}
-                                className="min-h-[34px] px-3 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                                className="min-h-[38px] px-3.5 rounded-xl settings-btn-primary text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
                               >
                                 <RefreshCw className={`w-3.5 h-3.5 ${otaSyncBusy ? 'animate-spin' : ''}`} />
                                 <span>{t(lang, 'apkSyncNowBtn')}</span>
@@ -1503,10 +1510,10 @@ export const ProfileModal: React.FC<Props> = ({
                                 const clean = otaUrl.trim().replace(/\/+$/, '') || getPublicAppOrigin();
                                 bridge?.setOtaSyncUrl?.(clean, next);
                               }}
-                              className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                              className={`min-h-[38px] px-3.5 rounded-xl text-[11px] font-semibold border transition-colors ${
                                 otaLiveMode
                                   ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
-                                  : 'bg-slate-50 dark:bg-[#141924] border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-300'
+                                  : 'settings-btn-secondary'
                               }`}
                             >
                               {t(lang, 'apkLiveModeBtn')}: {otaLiveMode ? 'ON' : 'OFF'}
@@ -1566,12 +1573,12 @@ export const ProfileModal: React.FC<Props> = ({
                           )}
                         </div>
 
-                        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
+                        <div className="p-3.5 rounded-2xl surface-depth-card space-y-3">
                           <p className="text-xs text-slate-500 dark:text-slate-400">
                             {t(lang, 'callHistorySubtitle')}
                           </p>
 
-                          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
+                          <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
                             {(
                               [
                                 { id: 'all' as const, label: t(lang, 'callFilterAll') },
@@ -1583,9 +1590,9 @@ export const ProfileModal: React.FC<Props> = ({
                                 key={opt.id}
                                 type="button"
                                 onClick={() => setCallHistoryFilter(opt.id)}
-                                className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                className={`min-h-[38px] px-2.5 rounded-xl text-[11px] font-semibold whitespace-nowrap ${
                                   callHistoryFilter === opt.id
-                                    ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                                    ? 'settings-btn-primary'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                                 }`}
                               >
@@ -1736,14 +1743,14 @@ export const ProfileModal: React.FC<Props> = ({
                                       </div>
                                     </div>
 
-                                    <div className="flex items-center gap-1 shrink-0">
+                                    <div className="flex items-center gap-1.5 shrink-0">
                                       {onOpenChatFromCall && callItem.chatId && (
                                         <button
                                           type="button"
                                           onClick={() => onOpenChatFromCall(callItem.chatId)}
                                           title={t(lang, 'callOpenChatBtn')}
                                           aria-label={t(lang, 'callOpenChatBtn')}
-                                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors"
+                                          className="min-h-[38px] min-w-[38px] px-2 rounded-xl settings-btn-secondary text-slate-600 dark:text-slate-300 flex items-center justify-center"
                                         >
                                           <MessageSquare className="w-3.5 h-3.5" />
                                         </button>
@@ -1756,7 +1763,7 @@ export const ProfileModal: React.FC<Props> = ({
                                           }
                                           title={t(lang, 'callCallbackVoice')}
                                           aria-label={t(lang, 'callCallbackVoice')}
-                                          className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] flex items-center justify-center transition-colors shadow-xs"
+                                          className="min-h-[38px] min-w-[38px] px-2 rounded-xl settings-btn-primary flex items-center justify-center"
                                         >
                                           {callItem.mode === 'video' ? (
                                             <Video className="w-3.5 h-3.5" />
@@ -1783,7 +1790,7 @@ export const ProfileModal: React.FC<Props> = ({
                         <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
                           {t(lang, 'themeLabel')}
                         </label>
-                        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-[#0b0e15] rounded-xl border border-slate-200/80 dark:border-white/[0.08]">
+                        <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-slate-100/90 dark:bg-[#0b0e15] rounded-2xl border border-slate-200/80 dark:border-white/[0.08]">
                           {(
                             [
                               { id: 'light' as const, label: t(lang, 'lightMode'), Icon: Sun },
@@ -1797,19 +1804,12 @@ export const ProfileModal: React.FC<Props> = ({
                                 key={opt.id}
                                 type="button"
                                 onClick={() => onChangeTheme(opt.id)}
-                                className={`relative z-10 min-h-[38px] py-1.5 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                                className={`min-h-[42px] py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
                                   active
-                                    ? 'text-[var(--looply-accent-text)]'
+                                    ? 'settings-btn-secondary text-[var(--looply-accent-text)]'
                                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                                 }`}
                               >
-                                {active && (
-                                  <motion.span
-                                    layoutId="profileThemeIndicator"
-                                    transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-                                    className="absolute inset-0 rounded-lg -z-10 shadow-sm bg-white dark:bg-[#181e2c] border border-slate-200/70 dark:border-white/[0.08]"
-                                  />
-                                )}
                                 <Icon className={`w-3.5 h-3.5 shrink-0 ${opt.id === 'light' && active ? 'text-amber-500' : ''}`} />
                                 <span>{opt.label}</span>
                               </button>
@@ -1820,7 +1820,7 @@ export const ProfileModal: React.FC<Props> = ({
 
                       {/* Customizable Chat Wallpaper & Message Bubble Theme */}
                       {(onChangeAccentTheme || onChangeChatWallpaper) && (
-                        <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-4">
+                        <div className="p-4 rounded-2xl surface-depth-card space-y-4">
                           <div className="flex items-start gap-2.5 min-w-0">
                             <Palette className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
                             <div className="min-w-0">
@@ -1878,10 +1878,10 @@ export const ProfileModal: React.FC<Props> = ({
                                           customHex: preset.swatchHex,
                                         })
                                       }
-                                      className={`min-h-[56px] p-2 rounded-xl border text-center flex flex-col items-center justify-center gap-1.5 transition-all ${
+                                      className={`min-h-[62px] p-2 rounded-xl border text-center flex flex-col items-center justify-center gap-1.5 active:scale-95 transition-[transform,border-color,box-shadow] duration-150 ${
                                         isSelected
-                                          ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
-                                          : 'bg-white/75 dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
+                                          ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)] shadow-[inset_0_1px_0_rgba(255,255,255,0.7),0_6px_14px_-6px_rgba(37,99,235,0.3)]'
+                                          : 'bg-white/85 dark:bg-[#0f131c] border-slate-200/85 dark:border-white/[0.09] hover:border-slate-300 dark:hover:border-white/[0.18] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
                                       }`}
                                     >
                                       <span
@@ -1904,7 +1904,7 @@ export const ProfileModal: React.FC<Props> = ({
                               </div>
 
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent)] transition-colors">
+                                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px] px-3.5 py-1.5 rounded-xl settings-btn-secondary">
                                   <input
                                     type="color"
                                     value={accentTheme.customHex || '#2563eb'}
@@ -1968,10 +1968,10 @@ export const ProfileModal: React.FC<Props> = ({
                                           presetId: wp.id,
                                         });
                                       }}
-                                      className={`min-h-[62px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all ${
+                                      className={`min-h-[66px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 active:scale-95 transition-[transform,border-color,box-shadow] duration-150 ${
                                         isSelected
-                                          ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
-                                          : 'bg-white/75 dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
+                                          ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)] shadow-[inset_0_1px_0_rgba(255,255,255,0.7),0_6px_14px_-6px_rgba(37,99,235,0.3)]'
+                                          : 'bg-white/85 dark:bg-[#0f131c] border-slate-200/85 dark:border-white/[0.09] hover:border-slate-300 dark:hover:border-white/[0.18]'
                                       }`}
                                     >
                                       <span
@@ -2000,10 +2000,10 @@ export const ProfileModal: React.FC<Props> = ({
                                       presetId: 'solid-custom',
                                     });
                                   }}
-                                  className={`min-h-[62px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all ${
+                                  className={`min-h-[66px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 active:scale-95 transition-[transform,border-color,box-shadow] duration-150 ${
                                     chatWallpaper.presetId === 'solid-custom'
-                                      ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
-                                      : 'bg-white/75 dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
+                                      ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)] shadow-[inset_0_1px_0_rgba(255,255,255,0.7),0_6px_14px_-6px_rgba(37,99,235,0.3)]'
+                                      : 'bg-white/85 dark:bg-[#0f131c] border-slate-200/85 dark:border-white/[0.09] hover:border-slate-300 dark:hover:border-white/[0.18]'
                                   }`}
                                 >
                                   <span className="w-full h-8 rounded-lg border border-black/10 dark:border-white/10 flex items-center justify-center wp-thumb-solid-custom">
@@ -2033,10 +2033,10 @@ export const ProfileModal: React.FC<Props> = ({
                                       wallpaperFileInputRef.current?.click();
                                     }
                                   }}
-                                  className={`min-h-[62px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 transition-all ${
+                                  className={`min-h-[66px] p-1.5 rounded-xl border text-center flex flex-col items-center gap-1.5 active:scale-95 transition-[transform,border-color,box-shadow] duration-150 ${
                                     chatWallpaper.presetId === 'custom-image'
-                                      ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)]'
-                                      : 'bg-white/75 dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] hover:border-slate-300 dark:hover:border-white/[0.16]'
+                                      ? 'bg-white dark:bg-[#181e2c] border-[var(--looply-accent)] ring-2 ring-[var(--looply-accent-border)] shadow-[inset_0_1px_0_rgba(255,255,255,0.7),0_6px_14px_-6px_rgba(37,99,235,0.3)]'
+                                      : 'bg-white/85 dark:bg-[#0f131c] border-slate-200/85 dark:border-white/[0.09] hover:border-slate-300 dark:hover:border-white/[0.18]'
                                   }`}
                                 >
                                   <span
@@ -2047,7 +2047,7 @@ export const ProfileModal: React.FC<Props> = ({
                                     }`}
                                   >
                                     {wallpaperBusy ? (
-                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--looply-accent-text)]" />
+                                      <LoopLyDotsWave size="sm" className="text-[var(--looply-accent-text)]" />
                                     ) : chatWallpaper.presetId === 'custom-image' ? (
                                       <span className="w-4 h-4 rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center shadow-xs">
                                         <Check className="w-2.5 h-2.5 stroke-[3]" />
@@ -2100,7 +2100,7 @@ export const ProfileModal: React.FC<Props> = ({
 
                               {/* Custom Tint Color Wheel & Photo Actions */}
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent)] transition-colors">
+                                <label className="inline-flex items-center gap-2 cursor-pointer min-h-[40px] px-3.5 py-1.5 rounded-xl settings-btn-secondary">
                                   <input
                                     type="color"
                                     value={chatWallpaper.customTintHex || '#2563eb'}
@@ -2125,7 +2125,7 @@ export const ProfileModal: React.FC<Props> = ({
                                     <button
                                       type="button"
                                       onClick={() => wallpaperFileInputRef.current?.click()}
-                                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent)] text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                                      className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold whitespace-nowrap"
                                     >
                                       {t(lang, 'changePhotoWallpaperBtn')}
                                     </button>
@@ -2142,7 +2142,7 @@ export const ProfileModal: React.FC<Props> = ({
                                           hasCustomImage: false,
                                         });
                                       }}
-                                      className="min-h-[38px] px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-semibold whitespace-nowrap"
+                                      className="min-h-[40px] px-3.5 rounded-xl settings-btn-danger text-xs font-semibold whitespace-nowrap"
                                     >
                                       {t(lang, 'removePhotoWallpaperBtn')}
                                     </button>
@@ -2174,9 +2174,9 @@ export const ProfileModal: React.FC<Props> = ({
                                             dimStrength: opt.id,
                                           })
                                         }
-                                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                        className={`min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap ${
                                           chatWallpaper.dimStrength === opt.id
-                                            ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
+                                            ? 'settings-btn-primary'
                                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                                         }`}
                                       >
@@ -2206,13 +2206,13 @@ export const ProfileModal: React.FC<Props> = ({
                             {activeLangMeta.nativeName} ({activeLangMeta.englishName})
                           </span>
                         </div>
-                        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-[#0b0e15] rounded-xl border border-slate-200/80 dark:border-white/[0.08]">
+                        <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-slate-100/90 dark:bg-[#0b0e15] rounded-2xl border border-slate-200/80 dark:border-white/[0.08]">
                           <button
                             type="button"
                             onClick={() => handleSelectLanguage('en')}
-                            className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            className={`min-h-[40px] py-1.5 rounded-xl text-xs font-semibold ${
                               selectedLang === 'en'
-                                ? 'bg-white dark:bg-[#181e2c] text-[var(--looply-accent-text)] shadow-sm'
+                                ? 'settings-btn-secondary text-[var(--looply-accent-text)]'
                                 : 'text-slate-600 dark:text-slate-400'
                             }`}
                           >
@@ -2221,9 +2221,9 @@ export const ProfileModal: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => handleSelectLanguage('bn')}
-                            className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            className={`min-h-[40px] py-1.5 rounded-xl text-xs font-semibold ${
                               selectedLang === 'bn'
-                                ? 'bg-white dark:bg-[#181e2c] text-[var(--looply-accent-text)] shadow-sm'
+                                ? 'settings-btn-secondary text-[var(--looply-accent-text)]'
                                 : 'text-slate-600 dark:text-slate-400'
                             }`}
                           >
@@ -2232,9 +2232,9 @@ export const ProfileModal: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => setWorldLangOpen((v) => !v)}
-                            className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                            className={`min-h-[40px] py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 ${
                               worldLangOpen || (selectedLang !== 'en' && selectedLang !== 'bn')
-                                ? 'bg-white dark:bg-[#181e2c] text-[var(--looply-accent-text)] shadow-sm'
+                                ? 'settings-btn-secondary text-[var(--looply-accent-text)]'
                                 : 'text-slate-600 dark:text-slate-400'
                             }`}
                           >
@@ -2244,15 +2244,15 @@ export const ProfileModal: React.FC<Props> = ({
                         </div>
 
                         {worldLangOpen && (
-                          <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
+                          <div className="p-3 rounded-2xl surface-depth-card space-y-2.5">
                             <input
                               type="text"
                               value={langSearch}
                               onChange={(e) => setLangSearch(e.target.value)}
                               placeholder={t(lang, 'searchLanguagesPlaceholder')}
-                              className="w-full min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
+                              className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                             />
-                            <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                            <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-0.5">
                               {filteredWorldLanguages.map((item) => {
                                 const isSel = selectedLang === item.code;
                                 return (
@@ -2260,10 +2260,10 @@ export const ProfileModal: React.FC<Props> = ({
                                     key={item.code}
                                     type="button"
                                     onClick={() => handleSelectLanguage(item.code)}
-                                    className={`px-2.5 py-2 rounded-xl border text-left transition-colors flex items-center justify-between gap-1.5 ${
+                                    className={`min-h-[48px] px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-1.5 ${
                                       isSel
-                                        ? 'bg-[var(--looply-accent)] border-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
-                                        : 'bg-white dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] text-slate-800 dark:text-slate-100 hover:border-[var(--looply-accent-border)]'
+                                        ? 'settings-btn-primary'
+                                        : 'settings-btn-secondary'
                                     }`}
                                   >
                                     <div className="min-w-0">
@@ -2287,7 +2287,7 @@ export const ProfileModal: React.FC<Props> = ({
                         )}
                       </div>
 
-                      <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3">
+                      <div className="p-3.5 rounded-2xl surface-depth-card flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <CornerDownLeft className="w-4 h-4 text-[var(--looply-accent-text)] mt-0.5 shrink-0" />
                           <div className="min-w-0">
@@ -2317,7 +2317,7 @@ export const ProfileModal: React.FC<Props> = ({
                       {t(lang, 'notificationsSection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3.5">
+                    <div className="p-3.5 rounded-2xl surface-depth-card space-y-3.5">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           {soundOn ? (
@@ -2369,7 +2369,7 @@ export const ProfileModal: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => void onRepairPushSync()}
-                                className="min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] transition-colors"
+                                className="min-h-[38px] px-3.5 rounded-xl settings-btn-primary text-xs font-semibold whitespace-nowrap shrink-0"
                               >
                                 {t(lang, 'syncPushBtn')}
                               </button>
@@ -2378,12 +2378,12 @@ export const ProfileModal: React.FC<Props> = ({
                                 type="button"
                                 disabled={notifPermission === 'granted' || notifPermission === 'denied'}
                                 onClick={onRequestBgNotifications}
-                                className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                                className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
                                   notifPermission === 'granted'
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    ? 'bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400'
                                     : notifPermission === 'denied'
-                                    ? 'bg-slate-200 dark:bg-[#181e2c] text-slate-500'
-                                    : 'bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)]'
+                                    ? 'bg-slate-200 dark:bg-[#181e2c] border border-slate-300/60 dark:border-white/[0.08] text-slate-500'
+                                    : 'settings-btn-primary'
                                 }`}
                               >
                                 {notifPermission === 'granted'
@@ -2399,10 +2399,31 @@ export const ProfileModal: React.FC<Props> = ({
                               {t(lang, 'deniedPushHint')}
                             </p>
                           )}
-                          {isApkEnv ? (
-                            <p className="text-[11px] text-amber-600 dark:text-amber-400 pl-6 leading-snug">
-                              {t(lang, 'apkClosedPushHint')}
-                            </p>
+                          {isApkEnv && !getLoopLyBridge()?.getFcmToken?.() ? (
+                            <div className="pl-6 space-y-2">
+                              <p className="text-[11px] text-amber-600 dark:text-amber-400 leading-snug">
+                                {t(lang, 'apkClosedPushHint')}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <a
+                                  href={getPublicAppOrigin()}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-xl settings-btn-primary text-[11px] font-semibold"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                  <span>{t(lang, 'openStandaloneBrowserBtn')}</span>
+                                </a>
+                                <a
+                                  href={`${getPublicAppOrigin()}/api/download/android-apk-kit`}
+                                  download="looply-android-apk-kit.zip"
+                                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-semibold transition-colors"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>{t(lang, 'downloadApkKitBtn')}</span>
+                                </a>
+                              </div>
+                            </div>
                           ) : (
                             notifPermission === 'granted' &&
                             onTestClosedAppPush && (
@@ -2410,7 +2431,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 <button
                                   type="button"
                                   onClick={() => void onTestClosedAppPush()}
-                                  className="min-h-[32px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white dark:bg-[#0f131c] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors"
+                                  className="min-h-[38px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold inline-flex items-center gap-1.5"
                                 >
                                   <BellRing className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                                   <span>{t(lang, 'testRealPushBtn')}</span>
@@ -2429,7 +2450,7 @@ export const ProfileModal: React.FC<Props> = ({
                       {t(lang, 'permissionsStorageSection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
+                    <div className="p-3.5 rounded-2xl surface-depth-card space-y-3">
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <Camera className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
@@ -2450,12 +2471,12 @@ export const ProfileModal: React.FC<Props> = ({
                           type="button"
                           disabled={cameraPerm === 'granted'}
                           onClick={() => void handleRequestDevicePermission('camera')}
-                          className={`min-h-[32px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
+                          className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
                             cameraPerm === 'granted'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                              ? 'bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400'
                               : cameraPerm === 'denied'
-                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                              : 'bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)]'
+                              ? 'settings-btn-danger'
+                              : 'settings-btn-primary'
                           }`}
                         >
                           {cameraPerm === 'granted'
@@ -2486,12 +2507,12 @@ export const ProfileModal: React.FC<Props> = ({
                           type="button"
                           disabled={micPerm === 'granted'}
                           onClick={() => void handleRequestDevicePermission('microphone')}
-                          className={`min-h-[32px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
+                          className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 ${
                             micPerm === 'granted'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                              ? 'bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400'
                               : micPerm === 'denied'
-                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                              : 'bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)]'
+                              ? 'settings-btn-danger'
+                              : 'settings-btn-primary'
                           }`}
                         >
                           {micPerm === 'granted'
@@ -2514,25 +2535,25 @@ export const ProfileModal: React.FC<Props> = ({
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0">
                           {storageInfo.persisted !== true && (
                             <button
                               type="button"
                               onClick={() => void handleRequestStoragePersist()}
-                              className="min-h-[32px] px-2.5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold whitespace-nowrap"
+                              className="min-h-[38px] px-3.5 rounded-xl settings-btn-primary text-[11px] font-semibold whitespace-nowrap"
                             >
                               {t(lang, 'enablePersistenceBtn')}
                             </button>
                           )}
                           {storageInfo.persisted === true && (
-                            <span className="min-h-[32px] px-2.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 text-[11px] font-semibold inline-flex items-center">
+                            <span className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 text-[11px] font-semibold inline-flex items-center">
                               {t(lang, 'persistentActiveBtn')}
                             </span>
                           )}
                           <button
                             type="button"
                             onClick={() => void handleClearAppCache()}
-                            className="min-h-[32px] px-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0f131c] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-[11px] font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap"
+                            className="min-h-[38px] px-3.5 rounded-xl settings-btn-secondary text-[11px] font-semibold whitespace-nowrap"
                           >
                             {t(lang, 'clearCacheBtn')}
                           </button>
@@ -2556,7 +2577,7 @@ export const ProfileModal: React.FC<Props> = ({
                       {t(lang, 'privacySection')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3.5">
+                    <div className="p-3.5 rounded-2xl surface-depth-card space-y-3.5">
                       {/* Show / Hide Gmail */}
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
@@ -2598,7 +2619,7 @@ export const ProfileModal: React.FC<Props> = ({
                             </div>
                           </div>
                         </div>
-                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
+                        <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08]">
                           {(
                             [
                               { id: 'everyone' as const, label: t(lang, 'visEveryone') },
@@ -2610,9 +2631,9 @@ export const ProfileModal: React.FC<Props> = ({
                               key={opt.id}
                               type="button"
                               onClick={() => setOnlineVisibility(opt.id)}
-                              className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                              className={`min-h-[38px] px-2 rounded-xl text-[11px] font-semibold whitespace-nowrap ${
                                 onlineVisibility === opt.id
-                                  ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] shadow-sm'
+                                  ? 'settings-btn-primary'
                                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                               }`}
                             >
@@ -2676,7 +2697,7 @@ export const ProfileModal: React.FC<Props> = ({
                       {t(lang, 'securitySectionTitle')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
+                    <div className="p-3.5 rounded-2xl surface-depth-card space-y-3">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-start gap-2.5 min-w-0">
                           <KeyRound
@@ -2702,7 +2723,7 @@ export const ProfileModal: React.FC<Props> = ({
                               setShowPinEditor(true);
                               setPinError('');
                             }}
-                            className="min-h-[34px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                            className="min-h-[38px] px-3.5 rounded-xl settings-btn-primary text-xs font-semibold whitespace-nowrap shrink-0"
                           >
                             {t(lang, 'appLockSetBtn')}
                           </button>
@@ -2718,7 +2739,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 onClose();
                                 onLockAppNow();
                               }}
-                              className="min-h-[36px] px-3 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                              className="min-h-[40px] px-3.5 rounded-xl settings-btn-primary text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                             >
                               <Lock className="w-3.5 h-3.5" />
                               <span>{t(lang, 'appLockNowBtn')}</span>
@@ -2730,14 +2751,14 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinDraft('');
                                 setPinError('');
                               }}
-                              className="min-h-[36px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0f131c] text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs font-semibold whitespace-nowrap"
+                              className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold whitespace-nowrap"
                             >
                               {t(lang, 'appLockChangeBtn')}
                             </button>
                             <button
                               type="button"
                               onClick={handleDisablePin}
-                              className="min-h-[36px] px-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 hover:bg-rose-100 text-xs font-semibold whitespace-nowrap"
+                              className="min-h-[40px] px-3.5 rounded-xl settings-btn-danger text-xs font-semibold whitespace-nowrap"
                             >
                               {t(lang, 'appLockDisableBtn')}
                             </button>
@@ -2747,7 +2768,7 @@ export const ProfileModal: React.FC<Props> = ({
                             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                               {t(lang, 'appLockAutoDelayLabel')}
                             </div>
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                               {(
                                 [
                                   { val: 0 as const, key: 'autoLockImmediate' },
@@ -2760,10 +2781,10 @@ export const ProfileModal: React.FC<Props> = ({
                                   key={opt.val}
                                   type="button"
                                   onClick={() => handleDelayChange(opt.val)}
-                                  className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                                  className={`min-h-[38px] px-2.5 rounded-xl text-[11px] font-semibold whitespace-nowrap ${
                                     autoLockMinutes === opt.val
-                                      ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] border-[var(--looply-accent)]'
-                                      : 'bg-white dark:bg-[#0f131c] border-slate-200/80 dark:border-white/[0.08] text-slate-600 dark:text-slate-300'
+                                      ? 'settings-btn-primary'
+                                      : 'settings-btn-secondary'
                                   }`}
                                 >
                                   {t(lang, opt.key)}
@@ -2790,13 +2811,13 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinError('');
                               }}
                               placeholder={t(lang, 'confirmNewPinPlaceholder')}
-                              className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] text-sm font-mono-tabular tracking-widest text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
+                              className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#0b0e15] border border-slate-200/80 dark:border-white/[0.08] text-sm font-mono-tabular tracking-widest text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--looply-accent)]"
                             />
                             <button
                               type="button"
                               disabled={pinSaving || pinDraft.length !== 4}
                               onClick={() => void handleSavePin()}
-                              className="min-h-[40px] px-3.5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 text-[var(--looply-accent-fg)] text-xs font-semibold whitespace-nowrap shrink-0"
+                              className="min-h-[42px] px-4 rounded-xl settings-btn-primary disabled:opacity-45 text-xs font-semibold whitespace-nowrap shrink-0"
                             >
                               {pinSaving ? t(lang, 'saving') : t(lang, 'savePinBtn')}
                             </button>
@@ -2807,7 +2828,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 setPinDraft('');
                                 setPinError('');
                               }}
-                              className="min-h-[40px] px-2.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-700 dark:text-slate-400"
+                              className="min-h-[42px] px-3 rounded-xl settings-btn-secondary text-xs font-medium"
                             >
                               {t(lang, 'cancel')}
                             </button>
@@ -2828,7 +2849,7 @@ export const ProfileModal: React.FC<Props> = ({
                       {t(lang, 'blockedUsersTitle')}
                     </div>
 
-                    <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-2">
+                    <div className="p-3.5 rounded-2xl surface-depth-card space-y-2">
                       {blockedUids.length === 0 ? (
                         <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                           <Ban className="w-4 h-4 shrink-0 text-slate-400" />
@@ -2841,7 +2862,7 @@ export const ProfileModal: React.FC<Props> = ({
                             return (
                               <div
                                 key={bUid}
-                                className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08]"
+                                className="flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08]"
                               >
                                 <div className="flex items-center gap-2 min-w-0">
                                   <UserAvatar
@@ -2872,10 +2893,10 @@ export const ProfileModal: React.FC<Props> = ({
                                       setUnblockingUid(null);
                                     }
                                   }}
-                                  className="min-h-[34px] px-3 rounded-lg bg-slate-100 dark:bg-[#181e2c] hover:bg-slate-200/80 dark:hover:bg-[#1f2738] text-xs font-semibold text-slate-700 dark:text-slate-100 whitespace-nowrap shrink-0"
+                                  className="min-h-[38px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold whitespace-nowrap shrink-0"
                                 >
                                   {unblockingUid === bUid ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <LoopLyDotsWave size="sm" />
                                   ) : (
                                     t(lang, 'unblockUserBtn')
                                   )}
@@ -2897,10 +2918,10 @@ export const ProfileModal: React.FC<Props> = ({
                     {(() => {
                       const privacyUrl = `${getPublicAppOrigin()}/?policy=privacy`;
                       return (
-                        <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-2.5">
+                        <div className="p-3.5 rounded-2xl surface-depth-card space-y-2.5">
                           <div className="flex items-start justify-between gap-2.5">
                             <div className="flex items-start gap-2.5 min-w-0">
-                              <span className="w-8 h-8 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
+                              <span className="w-9 h-9 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] text-[var(--looply-accent-text)] flex items-center justify-center shrink-0">
                                 <ShieldCheck className="w-4 h-4" />
                               </span>
                               <div className="min-w-0">
@@ -2924,7 +2945,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 e.preventDefault();
                                 onOpenLegalModal('privacy');
                               }}
-                              className="flex-1 min-w-0 text-[11px] font-mono-tabular text-[var(--looply-accent-text)] hover:underline truncate"
+                              className="flex-1 min-w-0 text-[11px] font-mono-tabular text-[var(--looply-accent-text)] hover:underline truncate pl-1"
                             >
                               {privacyUrl}
                             </a>
@@ -2935,7 +2956,7 @@ export const ProfileModal: React.FC<Props> = ({
                                 setCopiedPrivacyUrl(true);
                                 window.setTimeout(() => setCopiedPrivacyUrl(false), 1800);
                               }}
-                              className="min-h-[30px] px-2.5 rounded-lg border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-[11px] font-semibold text-slate-700 dark:text-slate-100 flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="min-h-[36px] px-3 rounded-xl settings-btn-secondary text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               {copiedPrivacyUrl ? (
                                 <>
@@ -2952,7 +2973,7 @@ export const ProfileModal: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => onOpenLegalModal('privacy')}
-                              className="min-h-[30px] px-2.5 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="min-h-[36px] px-3 rounded-xl settings-btn-primary text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               <ExternalLink className="w-3 h-3" />
                               <span>{t(lang, 'openPrivacyPolicyBtn')}</span>
@@ -2962,7 +2983,7 @@ export const ProfileModal: React.FC<Props> = ({
                       );
                     })()}
 
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-2 gap-2.5">
                       {(
                         [
                           { id: 'privacy' as const, label: t(lang, 'privacyPolicyTitle'), Icon: ShieldCheck },
@@ -2977,10 +2998,10 @@ export const ProfileModal: React.FC<Props> = ({
                             key={item.id}
                             type="button"
                             onClick={() => onOpenLegalModal(item.id)}
-                            className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] hover:border-[var(--looply-accent-border)] text-left flex items-center gap-2 transition-colors"
+                            className="min-h-[48px] px-3.5 py-2.5 rounded-2xl settings-btn-secondary hover:border-[var(--looply-accent-border)] text-left flex items-center gap-2.5"
                           >
                             <Icon className="w-4 h-4 text-[var(--looply-accent-text)] shrink-0" />
-                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-tight line-clamp-2">
+                            <span className="text-xs font-semibold leading-tight line-clamp-2">
                               {item.label}
                             </span>
                           </button>
@@ -2990,21 +3011,14 @@ export const ProfileModal: React.FC<Props> = ({
                   </div>
                   </div>
                   )}
-                    </>
+                    </motion.div>
                   )}
-                </motion.div>
+                </div>
               )}
 
               {activeTab === 'account' && (
-                <motion.div
-                  key="tab-account"
-                  initial={{ opacity: 0, x: 8 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -8 }}
-                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  className="space-y-4"
-                >
-                  <div className="p-4 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] flex items-start gap-3">
+                <div className="space-y-4">
+                  <div className="p-4 rounded-2xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_6px_16px_-8px_rgba(37,99,235,0.18)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_8px_20px_-8px_rgba(0,0,0,0.5)] flex items-start gap-3">
                     <ShieldCheck className="w-5 h-5 text-[var(--looply-accent-text)] shrink-0 mt-0.5" />
                     <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -3028,7 +3042,7 @@ export const ProfileModal: React.FC<Props> = ({
                           href={buildIsolatedTabUrl()}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="min-h-[34px] px-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.1] hover:border-[var(--looply-accent-border)] text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 transition-colors"
+                          className="min-h-[38px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold inline-flex items-center gap-1.5"
                         >
                           <ExternalLink className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                           <span>{t(lang, 'openSecondAccountTabBtn')}</span>
@@ -3038,7 +3052,7 @@ export const ProfileModal: React.FC<Props> = ({
                   </div>
 
                   {/* Account Security Status & Policy Compliance */}
-                  <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] space-y-3">
+                  <div className="p-4 rounded-2xl surface-depth-card space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
                         {t(lang, 'securityStatusCardTitle')}
@@ -3081,7 +3095,7 @@ export const ProfileModal: React.FC<Props> = ({
                   </div>
 
                   {/* Export My Data (JSON) */}
-                  <div className="p-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] border border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3">
+                  <div className="p-3.5 rounded-2xl surface-depth-card flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                         {t(lang, 'exportDataBtn')}
@@ -3093,7 +3107,7 @@ export const ProfileModal: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={onExportData}
-                      className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#0f131c] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                      className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <Download className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
                       <span>JSON</span>
@@ -3102,38 +3116,32 @@ export const ProfileModal: React.FC<Props> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {onSwitchAccount && (
-                      <motion.button
+                      <button
                         type="button"
-                        whileTap={{ scale: 0.98 }}
                         onClick={onSwitchAccount}
-                        className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-xs"
+                        className="w-full min-h-[46px] px-4 rounded-xl settings-btn-primary text-xs sm:text-sm font-semibold flex items-center justify-center gap-2"
                       >
                         <UserPlus className="w-4 h-4 shrink-0" />
                         <span>{t(lang, 'switchAccountBtn')}</span>
-                      </motion.button>
+                      </button>
                     )}
 
-                    <motion.button
+                    <button
                       type="button"
-                      whileTap={{ scale: 0.98 }}
                       onClick={onSignOut}
                       className={`${
                         onSwitchAccount ? '' : 'sm:col-span-2'
-                      } w-full min-h-[44px] px-4 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 flex items-center justify-center gap-2 transition-colors`}
+                      } w-full min-h-[46px] px-4 rounded-xl settings-btn-secondary text-xs sm:text-sm font-medium flex items-center justify-center gap-2`}
                     >
                       <LogOut className="w-4 h-4 shrink-0" />
                       <span>{t(lang, 'signOut')}</span>
-                    </motion.button>
+                    </button>
                   </div>
 
                   {/* Delete Account Danger Zone */}
                   <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2">
                     {confirmDeleteAccount ? (
-                      <motion.div
-                        initial={{ opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 space-y-3"
-                      >
+                      <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 space-y-3">
                         <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
                           {t(lang, 'deleteAccountWarn')}
                         </p>
@@ -3142,7 +3150,7 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={deletingAccount}
                             onClick={() => setConfirmDeleteAccount(false)}
-                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0f131c] text-xs font-medium text-slate-700 dark:text-slate-300"
+                            className="min-h-[40px] px-3.5 rounded-xl settings-btn-secondary text-xs font-medium"
                           >
                             {t(lang, 'cancel')}
                           </button>
@@ -3150,32 +3158,30 @@ export const ProfileModal: React.FC<Props> = ({
                             type="button"
                             disabled={deletingAccount}
                             onClick={handleDeleteAccountClick}
-                            className="flex-1 min-h-[38px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                            className="flex-1 min-h-[40px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_4px_12px_-4px_rgba(225,29,72,0.5)] active:scale-[0.98] transition-transform"
                           >
                             {deletingAccount ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <LoopLyDotsWave size="sm" />
                             ) : (
                               <Trash2 className="w-3.5 h-3.5" />
                             )}
                             {deletingAccount ? t(lang, 'deletingAccount') : t(lang, 'confirmDeleteAccount')}
                           </button>
                         </div>
-                      </motion.div>
+                      </div>
                     ) : (
-                      <motion.button
+                      <button
                         type="button"
-                        whileTap={{ scale: 0.98 }}
                         onClick={handleDeleteAccountClick}
-                        className="w-full min-h-[44px] px-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-xs font-semibold text-rose-600 dark:text-rose-400 flex items-center justify-center gap-2 transition-colors"
+                        className="w-full min-h-[46px] px-4 rounded-xl settings-btn-danger text-xs font-semibold flex items-center justify-center gap-2"
                       >
                         <Trash2 className="w-4 h-4" />
                         {t(lang, 'deleteAccount')}
-                      </motion.button>
+                      </button>
                     )}
                   </div>
-                </motion.div>
+                </div>
               )}
-            </AnimatePresence>
 
             {error && (
               <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-700 dark:text-rose-300">
@@ -3188,19 +3194,18 @@ export const ProfileModal: React.FC<Props> = ({
           {(activeTab === 'profile' ||
             (activeTab === 'settings' &&
               (settingsSection === 'theme' || settingsSection === 'privacy'))) && (
-            <div className="px-6 py-4 border-t border-slate-200/80 dark:border-white/[0.08] bg-white/95 dark:bg-[#0f131c]/95 flex items-center justify-between gap-3 shrink-0">
+            <div className="px-6 py-4 surface-elevated-bar flex items-center justify-between gap-3 shrink-0">
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-200/80 dark:border-white/[0.08] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#181e2c]"
+                className="min-h-[44px] px-4 rounded-xl settings-btn-secondary text-xs font-semibold"
               >
                 {t(lang, 'cancel')}
               </button>
-              <motion.button
+              <button
                 type="submit"
-                whileTap={{ scale: 0.97 }}
                 disabled={saving || photoBusy || deletingAccount}
-                className="min-h-[42px] px-5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-sm font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shadow-sm"
+                className="min-h-[44px] px-5 rounded-xl settings-btn-primary disabled:opacity-50 text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap"
               >
                 {savedToast ? (
                   <>
@@ -3209,13 +3214,13 @@ export const ProfileModal: React.FC<Props> = ({
                   </>
                 ) : saving ? (
                   <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <LoopLyDotsWave size="sm" />
                     <span>{t(lang, 'saving')}</span>
                   </>
                 ) : (
                   <span>{t(lang, 'saveProfile')}</span>
                 )}
-              </motion.button>
+              </button>
             </div>
           )}
         </form>
@@ -3252,6 +3257,8 @@ export const ProfileModal: React.FC<Props> = ({
         onForceRefresh={() => void handleStartNewVersionSync(true)}
         onClose={() => setVersionSyncOpen(false)}
       />
-    </div>
+    </motion.div>
   );
-};
+});
+
+ProfileModal.displayName = 'ProfileModal';

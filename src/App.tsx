@@ -30,7 +30,6 @@ import {
   ImagePlus,
   Info,
   KeyRound,
-  Loader2,
   Lock,
   Mail,
   Maximize2,
@@ -60,6 +59,7 @@ import {
   Volume2,
   VolumeX,
   Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { AppLockScreen } from './components/AppLockScreen';
@@ -76,6 +76,11 @@ import { ProfileModal } from './components/ProfileModal';
 import { ReportUserModal } from './components/ReportUserModal';
 import { SandDissolveHandle, SandDissolveOverlay } from './components/SandDissolveOverlay';
 import { STATUS_GRADIENTS, StatusModal } from './components/StatusModal';
+import {
+  LoopLyDotsWave,
+  MediaUploadWaveBar,
+  RadarSearchLoader,
+} from './components/UniqueLoaders';
 import { UserAvatar } from './components/UserAvatar';
 import { VersionSyncOverlay } from './components/VersionSyncOverlay';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWA';
@@ -97,6 +102,7 @@ import { decryptVaultJson, encryptVaultJson } from './lib/cryptoVault';
 import {
   acceptPolicyVersion,
   claimPendingEmailChats,
+  countUnreadMessagesForChat,
   createClientMessageId,
   deleteChatMessage,
   deleteChatRoom,
@@ -110,6 +116,9 @@ import {
   joinChatByInviteCode,
   markChatMessagesDelivered,
   markChatMessagesSeen,
+  readCachedChatMessages,
+  readCachedChats,
+  readCachedUserProfile,
   removeMyChatPushTokens,
   resolveChunkedAttachment,
   saveAgeVerification,
@@ -129,11 +138,21 @@ import {
   subscribeUserProfiles,
   syncMyChatParticipantEmail,
   syncMyChatPushTokens,
+  syncPendingDeliveredChats,
   toggleMessageReaction,
   updateBlockedUsers,
   updatePinnedChats,
   updateUserPresence,
+  writeCachedChatMessages,
+  writeCachedChats,
 } from './lib/chatService';
+import {
+  runNotificationDiagnostics,
+  subscribeForegroundFcm,
+  syncFcmDeviceToken,
+  syncFcmMutedChats,
+  unregisterFcmDeviceToken,
+} from './lib/fcm';
 import {
   auth,
   buildGmailWebComposeUrl,
@@ -166,6 +185,7 @@ import {
   getNotificationPermission,
   initAudioUnlock,
   isSoundEnabled,
+  markNotificationIdHandled,
   playIncomingTone,
   playSentPop,
   registerServiceWorker,
@@ -404,7 +424,10 @@ export default function App() {
   const [messageInfoTarget, setMessageInfoTarget] = useState<ChatMessage | null>(null);
   const [optimisticByChat, setOptimisticByChat] = useState<Record<string, ChatMessage[]>>({});
   const [unreadChatIds, setUnreadChatIds] = useState<Set<string>>(() => new Set());
-  const [notifOpen, setNotifOpen] = useState(false);
+  const [unreadCountByChatId, setUnreadCountByChatId] = useState<Record<string, number>>({});
+  const lastReadAtByChatIdRef = useRef<Record<string, number>>({});
+  const [bgFcmUnreadCount, setBgFcmUnreadCount] = useState(0);
+  const triggerBellPulseRef = useRef<(chatId?: string, countDelta?: number) => void>(() => {});
   const [incomingBanner, setIncomingBanner] = useState<{
     chatId: string;
     senderName: string;
@@ -444,6 +467,7 @@ export default function App() {
 
   // Statuses & Notification state
   const [statuses, setStatuses] = useState<UserStatus[]>([]);
+  const [viewedStatusIds, setViewedStatusIds] = useState<Set<string>>(() => new Set());
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermission()
   );
@@ -453,7 +477,7 @@ export default function App() {
   const [pushToast, setPushToast] = useState('');
 
   // Navigation & filters
-  const [filterTab, setFilterTab] = useState<'all' | 'unread' | 'gmail' | 'nearby'>('all');
+  const [filterTab, setFilterTab] = useState<'all' | 'unread' | 'status' | 'gmail' | 'nearby'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
   const [inChatSearchQuery, setInChatSearchQuery] = useState('');
@@ -529,6 +553,18 @@ export default function App() {
   const [profileModalTab, setProfileModalTab] = useState<'profile' | 'settings' | 'account'>('profile');
   const [callHistory, setCallHistory] = useState<CallSession[]>([]);
   const [peerProfileModalOpen, setPeerProfileModalOpen] = useState(false);
+  const [chatLongPressMenu, setChatLongPressMenu] = useState<{
+    chat?: ChatRoom;
+    peerUid?: string;
+    displayName: string;
+    photoUrl?: string;
+    subtitle?: string;
+    confirmDelete?: boolean;
+    busy?: boolean;
+  } | null>(null);
+  const chatRowLongPressTimerRef = useRef<number | null>(null);
+  const chatRowLongPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const chatRowLongPressFiredRef = useRef(false);
   const [headerLangOpen, setHeaderLangOpen] = useState(false);
   const [headerLangSearch, setHeaderLangSearch] = useState('');
   const [legalModalState, setLegalModalState] = useState<{ open: boolean; tab: PolicyTab }>(() => {
@@ -577,7 +613,11 @@ export default function App() {
   });
   const [deepChatId, setDeepChatId] = useState(() => {
     if (typeof window === 'undefined') return '';
-    return new URLSearchParams(window.location.search).get('chat') || '';
+    const qChat = new URLSearchParams(window.location.search).get('chat') || '';
+    if (qChat) return qChat;
+    const bridgeDeep = (window as unknown as { __LOOPLY_DEEP_CHAT_ID__?: string })
+      .__LOOPLY_DEEP_CHAT_ID__;
+    return typeof bridgeDeep === 'string' ? bridgeDeep.trim() : '';
   });
   const [deepQuickReply, setDeepQuickReply] = useState(() => {
     if (typeof window === 'undefined') return '';
@@ -613,7 +653,6 @@ export default function App() {
   const videoInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoMenuRef = useRef<HTMLDivElement>(null);
-  const notifContainerRef = useRef<HTMLDivElement>(null);
   const headerLangBtnRef = useRef<HTMLButtonElement>(null);
   const headerLangMenuRef = useRef<HTMLDivElement>(null);
   const handledDeepLinkRef = useRef(false);
@@ -710,6 +749,8 @@ export default function App() {
               version?: string;
               releaseNote?: string;
               payload?: {
+                messageId?: string;
+                dedupeKey?: string;
                 isAppUpdate?: boolean;
                 targetVersion?: string;
                 releaseNote?: string;
@@ -724,21 +765,48 @@ export default function App() {
           void startInAppVersionSyncRef.current(true);
           return;
         }
-        if (data?.type === 'PUSH_RECEIVED' && data.payload?.isAppUpdate) {
-          const targetVer = (data.payload.targetVersion || '').trim();
-          const currentVer = getRunningAppVersion();
-          if (
-            targetVer &&
-            targetVer !== currentVer &&
-            !isUpdateReminderDismissed(targetVer)
-          ) {
-            setPendingAppUpdate({
-              updateAvailable: true,
-              currentVersion: currentVer,
-              latestVersion: targetVer,
-              releaseNote: (data.payload.releaseNote || '').trim(),
-              updatedAt: Date.now(),
-            });
+        if (data?.type === 'PUSH_RECEIVED' && data.payload) {
+          const pushPayload = data.payload as {
+            chatId?: string;
+            messageId?: string;
+            dedupeKey?: string;
+            isAppUpdate?: boolean;
+            targetVersion?: string;
+            releaseNote?: string;
+            isCall?: boolean;
+          };
+          const dKey =
+            (pushPayload.dedupeKey || '').trim() ||
+            (pushPayload.messageId ? `msg:${pushPayload.messageId}` : '');
+          if (dKey) {
+            markNotificationIdHandled(dKey);
+          }
+          const incomingChatId = (pushPayload.chatId || '').trim();
+          const viewingIncoming =
+            Boolean(incomingChatId) &&
+            workspaceViewRef.current === 'chat' &&
+            activeChatIdRef.current === incomingChatId &&
+            !document.hidden &&
+            document.hasFocus();
+          if (!viewingIncoming) {
+            triggerBellPulseRef.current(incomingChatId || undefined, 1);
+          }
+          if (pushPayload.isAppUpdate) {
+            const targetVer = (pushPayload.targetVersion || '').trim();
+            const currentVer = getRunningAppVersion();
+            if (
+              targetVer &&
+              targetVer !== currentVer &&
+              !isUpdateReminderDismissed(targetVer)
+            ) {
+              setPendingAppUpdate({
+                updateAvailable: true,
+                currentVersion: currentVer,
+                latestVersion: targetVer,
+                releaseNote: (pushPayload.releaseNote || '').trim(),
+                updatedAt: Date.now(),
+              });
+            }
           }
           return;
         }
@@ -747,6 +815,31 @@ export default function App() {
           openChatRef.current(data.chatId);
         } else if (data.type === 'MARK_CHAT_READ') {
           const readChatId = data.chatId;
+          const uid = publicProfileRef.current?.uid;
+          lastReadAtByChatIdRef.current[readChatId] = Date.now();
+          if (uid) {
+            try {
+              localStorage.setItem(
+                `kl_last_read_at_${uid}`,
+                JSON.stringify(lastReadAtByChatIdRef.current)
+              );
+            } catch {
+              // Ignore storage errors
+            }
+          }
+          setUnreadCountByChatId((prev) => {
+            if (!prev[readChatId]) return prev;
+            const next = { ...prev };
+            delete next[readChatId];
+            if (uid) {
+              try {
+                localStorage.setItem(`kl_unread_counts_${uid}`, JSON.stringify(next));
+              } catch {
+                // Ignore storage errors
+              }
+            }
+            return next;
+          });
           setUnreadChatIds((prev) => {
             if (!prev.has(readChatId)) return prev;
             const next = new Set(prev);
@@ -782,26 +875,13 @@ export default function App() {
       });
     };
 
-    runUpdateCheck();
-    const onFocusCheck = () => runUpdateCheck();
-    const onVisibilityCheck = () => {
-      if (document.visibilityState === 'visible') {
-        runUpdateCheck();
-      }
-    };
-    const onOnlineCheck = () => runUpdateCheck();
-    const timer = window.setInterval(runUpdateCheck, 240_000);
-
-    window.addEventListener('focus', onFocusCheck);
-    document.addEventListener('visibilitychange', onVisibilityCheck);
-    window.addEventListener('online', onOnlineCheck);
+    const bootTimer = window.setTimeout(runUpdateCheck, 3500);
+    const timer = window.setInterval(runUpdateCheck, 900_000);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(bootTimer);
       window.clearInterval(timer);
-      window.removeEventListener('focus', onFocusCheck);
-      document.removeEventListener('visibilitychange', onVisibilityCheck);
-      window.removeEventListener('online', onOnlineCheck);
     };
   }, []);
 
@@ -834,6 +914,26 @@ export default function App() {
         text: replyText,
         clientMessageId: clientMsgId,
       });
+      lastReadAtByChatIdRef.current[targetChatId] = Date.now();
+      try {
+        localStorage.setItem(
+          `kl_last_read_at_${me.uid}`,
+          JSON.stringify(lastReadAtByChatIdRef.current)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      setUnreadCountByChatId((prev) => {
+        if (!prev[targetChatId]) return prev;
+        const next = { ...prev };
+        delete next[targetChatId];
+        try {
+          localStorage.setItem(`kl_unread_counts_${me.uid}`, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
       setUnreadChatIds((prev) => {
         if (!prev.has(targetChatId)) return prev;
         const next = new Set(prev);
@@ -846,6 +946,7 @@ export default function App() {
           void dispatchDevicePushNotification({
             user: authUser,
             chatId: chat.id,
+            messageId: clientMsgId,
             recipientUids: recipients,
             senderName: me.displayName,
             senderPhoto: me.photoUrl,
@@ -855,6 +956,36 @@ export default function App() {
       }
     };
   }, []);
+
+  const triggerBellPulse = useCallback((incomingChatId?: string, countDelta = 1) => {
+    if (incomingChatId) {
+      const uid = publicProfileRef.current?.uid;
+      setUnreadCountByChatId((prev) => {
+        const next = {
+          ...prev,
+          [incomingChatId]: Math.min(999, (prev[incomingChatId] || 0) + Math.max(1, countDelta)),
+        };
+        if (uid) {
+          try {
+            localStorage.setItem(`kl_unread_counts_${uid}`, JSON.stringify(next));
+          } catch {
+            // Ignore storage errors
+          }
+        }
+        return next;
+      });
+      setUnreadChatIds((prev) => {
+        if (prev.has(incomingChatId)) return prev;
+        const next = new Set(prev);
+        next.add(incomingChatId);
+        return next;
+      });
+    }
+    if (countDelta > 0) {
+      setBgFcmUnreadCount((prev) => Math.min(99, prev + countDelta));
+    }
+  }, []);
+  triggerBellPulseRef.current = triggerBellPulse;
 
   const syncPushDetailsToChats = useCallback(
     (uid: string, details: PushSubscriptionDetails | null, chatList: ChatRoom[], force = false) => {
@@ -896,25 +1027,97 @@ export default function App() {
 
     let cancelled = false;
     let retryTimer: number | null = null;
+    let stopForegroundFcm: (() => void) | null = null;
     const syncPush = (forceChats = false) => {
-      if (getNotificationPermission() === 'granted' && !isNativeApkRuntime()) {
-        void syncPushSubscriptionWithServer(firebaseUser).then((res) => {
-          if (cancelled) return;
-          setPushRegistered(res.ok);
-          if (res.ok && res.details) {
-            pushDetailsRef.current = res.details;
-            syncPushDetailsToChats(firebaseUser.uid, res.details, chatsRef.current, forceChats);
-          } else if (!cancelled && retryTimer === null) {
-            retryTimer = window.setTimeout(() => {
-              retryTimer = null;
-              if (!cancelled) syncPush(forceChats);
-            }, 3500);
-          }
-        });
-      }
+      const canWebPush = getNotificationPermission() === 'granted' && !isNativeApkRuntime();
+      const canFcm = getNotificationPermission() === 'granted' || isNativeApkRuntime();
+      if (!canFcm) return;
+
+      void (async () => {
+        const [fcmRes, webPushRes] = await Promise.all([
+          syncFcmDeviceToken({
+            uid: firebaseUser.uid,
+            mutedChatIds: mutedChatIdsRef.current,
+          }),
+          canWebPush
+            ? syncPushSubscriptionWithServer(firebaseUser)
+            : Promise.resolve({ ok: false, deviceCount: 0, details: null }),
+        ]);
+        if (cancelled) return;
+        const ok = Boolean(fcmRes.ok || webPushRes.ok);
+        setPushRegistered(ok);
+        if (webPushRes.ok && webPushRes.details) {
+          pushDetailsRef.current = webPushRes.details;
+          syncPushDetailsToChats(firebaseUser.uid, webPushRes.details, chatsRef.current, forceChats);
+        } else if (!ok && !cancelled && retryTimer === null) {
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            if (!cancelled) syncPush(forceChats);
+          }, 4000);
+        }
+      })();
     };
 
     syncPush(false);
+    void subscribeForegroundFcm((msg) => {
+      if (cancelled) return;
+      if (msg.senderUid && msg.senderUid === firebaseUser.uid) return;
+      if (msg.chatId && mutedChatIdsRef.current.includes(msg.chatId)) return;
+      if (msg.messageId && seenMessageIdsRef.current.has(msg.messageId)) return;
+      if (msg.dedupeKey && markNotificationIdHandled(msg.dedupeKey)) return;
+
+      if (msg.chatId && !msg.isCall) {
+        void markChatMessagesDelivered(msg.chatId, firebaseUser.uid, true);
+      }
+
+      const isViewingThisChat =
+        Boolean(msg.chatId) &&
+        workspaceViewRef.current === 'chat' &&
+        activeChatIdRef.current === msg.chatId &&
+        !document.hidden &&
+        document.hasFocus();
+      if (isViewingThisChat && !msg.isCall) return;
+
+      const isSoundMuted = msg.chatId ? mutedSoundChatIdsRef.current.includes(msg.chatId) : false;
+      if (!isSoundMuted && isSoundEnabled()) {
+        void playIncomingTone();
+      }
+
+      if (document.hidden || !document.hasFocus()) {
+        triggerBellPulse(msg.chatId || undefined, 1);
+        void showBackgroundNotification({
+          title: msg.title || msg.senderName || 'LoopLy',
+          body: msg.body || 'New message',
+          chatId: msg.chatId,
+          messageId: msg.messageId,
+          dedupeKey: msg.dedupeKey,
+          senderName: msg.senderName || msg.title,
+          icon: msg.icon || undefined,
+          isCall: msg.isCall,
+        });
+      } else {
+        triggerBellPulse(msg.chatId || undefined, 1);
+        setIncomingBanner({
+          chatId: msg.chatId,
+          senderName: msg.senderName || msg.title || 'LoopLy',
+          senderPhoto: msg.icon || undefined,
+          text: msg.body || t(langRef.current, 'tapToOpen'),
+        });
+        if (bannerTimeoutRef.current !== null) {
+          window.clearTimeout(bannerTimeoutRef.current);
+        }
+        bannerTimeoutRef.current = window.setTimeout(() => {
+          setIncomingBanner(null);
+        }, 4800);
+      }
+    }).then((unsub) => {
+      if (cancelled) {
+        unsub();
+      } else {
+        stopForegroundFcm = unsub;
+      }
+    });
+
     const onFocusSync = () => syncPush(false);
     const onVisibilitySync = () => {
       if (document.visibilityState === 'visible') {
@@ -923,10 +1126,12 @@ export default function App() {
     };
     const onOnlineSync = () => syncPush(false);
     const onControllerChange = () => syncPush(true);
+    const onNativeTokenReady = () => syncPush(true);
 
     window.addEventListener('focus', onFocusSync);
     document.addEventListener('visibilitychange', onVisibilitySync);
     window.addEventListener('online', onOnlineSync);
+    window.addEventListener('looply:native-fcm-token', onNativeTokenReady);
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
     }
@@ -943,6 +1148,10 @@ export default function App() {
           workspaceViewRef.current !== 'chat' ||
           activeChatIdRef.current !== payload.chatId
         );
+      },
+      onBackgroundPush: (payload) => {
+        if (payload.chatId && mutedChatIdsRef.current.includes(payload.chatId)) return;
+        triggerBellPulse(payload.chatId || undefined, 1);
       },
       onAppUpdateAvailable: (update) => {
         const latestVer = (update.version || '').trim();
@@ -963,47 +1172,42 @@ export default function App() {
     return () => {
       cancelled = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      stopForegroundFcm?.();
       window.removeEventListener('focus', onFocusSync);
       document.removeEventListener('visibilitychange', onVisibilitySync);
       window.removeEventListener('online', onOnlineSync);
+      window.removeEventListener('looply:native-fcm-token', onNativeTokenReady);
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
       }
       stopSocket();
     };
-  }, [firebaseUser, publicProfile?.uid, notifPermission, syncPushDetailsToChats]);
+  }, [firebaseUser, publicProfile?.uid, notifPermission, syncPushDetailsToChats, triggerBellPulse]);
 
   useEffect(() => {
     if (!firebaseUser || !pushRegistered || !pushDetailsRef.current) return;
     syncPushDetailsToChats(firebaseUser.uid, pushDetailsRef.current, chats, false);
   }, [firebaseUser, pushRegistered, chats, syncPushDetailsToChats]);
 
-  useEffect(() => {
-    updateAppBadge(unreadChatIds.size);
-  }, [unreadChatIds.size]);
+  const totalUnreadMessages = useMemo(
+    () =>
+      Object.entries(unreadCountByChatId).reduce(
+        (sum, [cid, count]) => sum + (count > 0 ? count : unreadChatIds.has(cid) ? 1 : 0),
+        0
+      ) +
+      Array.from(unreadChatIds).reduce(
+        (sum, cid) => sum + (unreadCountByChatId[cid] ? 0 : 1),
+        0
+      ),
+    [unreadCountByChatId, unreadChatIds]
+  );
 
-  // Auto-sync native APK edits automatically in the background when connected
   useEffect(() => {
-    if (!isNativeApkRuntime()) return;
-    let lastOtaCheckAt = 0;
-    const autoCheckOta = () => {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      const now = Date.now();
-      if (now - lastOtaCheckAt < 180_000) return;
-      lastOtaCheckAt = now;
-      getLoopLyBridge()?.checkOtaNow?.();
-    };
-    autoCheckOta();
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') autoCheckOta();
-    };
-    window.addEventListener('online', autoCheckOta);
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      window.removeEventListener('online', autoCheckOta);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, []);
+    updateAppBadge(Math.max(totalUnreadMessages, bgFcmUnreadCount));
+  }, [totalUnreadMessages, bgFcmUnreadCount]);
+
+  // OTA edits sync manually from Settings -> New Version Sync or update reminder banner
+  // (avoids unwanted surprise reloads while switching between apps on Android)
 
   useEffect(() => {
     activeChatIdRef.current = activeChatId;
@@ -1062,8 +1266,14 @@ export default function App() {
       if (firebaseUser) {
         setPushSyncing(true);
         try {
-          const pushSync = await syncPushSubscriptionWithServer(firebaseUser);
-          setPushRegistered(pushSync.ok);
+          const [fcmRes, pushSync] = await Promise.all([
+            syncFcmDeviceToken({
+              uid: firebaseUser.uid,
+              mutedChatIds: mutedChatIdsRef.current,
+            }),
+            syncPushSubscriptionWithServer(firebaseUser),
+          ]);
+          setPushRegistered(Boolean(fcmRes.ok || pushSync.ok));
           if (pushSync.ok && pushSync.details) {
             pushDetailsRef.current = pushSync.details;
             syncPushDetailsToChats(firebaseUser.uid, pushSync.details, chatsRef.current, true);
@@ -1080,12 +1290,28 @@ export default function App() {
     if (!firebaseUser) return;
     setPushSyncing(true);
     try {
-      const pushSync = await syncPushSubscriptionWithServer(firebaseUser);
-      setPushRegistered(pushSync.ok);
+      const [fcmRes, pushSync] = await Promise.all([
+        syncFcmDeviceToken({
+          uid: firebaseUser.uid,
+          mutedChatIds: mutedChatIdsRef.current,
+        }),
+        syncPushSubscriptionWithServer(firebaseUser),
+      ]);
+      const ok = Boolean(fcmRes.ok || pushSync.ok);
+      setPushRegistered(ok);
       if (pushSync.ok && pushSync.details) {
         pushDetailsRef.current = pushSync.details;
         syncPushDetailsToChats(firebaseUser.uid, pushSync.details, chatsRef.current, true);
+      }
+      const diag = await runNotificationDiagnostics(firebaseUser.uid);
+      if (ok) {
         void playSentPop();
+      } else if (diag.warnings.length > 0) {
+        setPushToast(diag.warnings[0]);
+        if (pushToastTimerRef.current !== null) {
+          window.clearTimeout(pushToastTimerRef.current);
+        }
+        pushToastTimerRef.current = window.setTimeout(() => setPushToast(''), 4200);
       }
     } finally {
       setPushSyncing(false);
@@ -1107,7 +1333,10 @@ export default function App() {
     bannerTimeoutRef.current = window.setTimeout(() => {
       setIncomingBanner(null);
     }, 4500);
-    setNotifOpen(false);
+    triggerBellPulse(undefined, 1);
+    if (firebaseUser) {
+      void runNotificationDiagnostics(firebaseUser.uid);
+    }
     if (notifPermission === 'granted' && !isNativeApkRuntime() && firebaseUser) {
       if (!pushRegistered) {
         await handleRepairPushSync();
@@ -1121,6 +1350,14 @@ export default function App() {
         pushToastTimerRef.current = window.setTimeout(() => setPushToast(''), 3200);
         return;
       }
+      if (res.error) {
+        console.warn('[LoopLy Push] Test Push server response:', res.error);
+        setPushToast(res.error);
+        if (pushToastTimerRef.current !== null) {
+          window.clearTimeout(pushToastTimerRef.current);
+        }
+        pushToastTimerRef.current = window.setTimeout(() => setPushToast(''), 4200);
+      }
     }
     if (notifPermission === 'granted') {
       void showBackgroundNotification({
@@ -1130,24 +1367,6 @@ export default function App() {
       });
     }
   };
-
-  useEffect(() => {
-    if (!notifOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (notifContainerRef.current && !notifContainerRef.current.contains(e.target as Node)) {
-        setNotifOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNotifOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [notifOpen]);
 
   // Apply Light / Dark class to <html>
   useEffect(() => {
@@ -1185,15 +1404,12 @@ export default function App() {
   };
 
   useEffect(() => {
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const timer = window.setTimeout(() => {
       setSplashMinDone(true);
-    }, prefersReduced ? 160 : 1150);
+    }, 1550);
     const maxCapTimer = window.setTimeout(() => {
       setSplashDismissed(true);
-    }, prefersReduced ? 500 : 2400);
+    }, 3400);
     return () => {
       window.clearTimeout(timer);
       window.clearTimeout(maxCapTimer);
@@ -1227,7 +1443,10 @@ export default function App() {
   useEffect(() => {
     mutedChatIdsRef.current = mutedChatIds;
     localStorage.setItem('kl_muted_chats', JSON.stringify(mutedChatIds));
-  }, [mutedChatIds]);
+    if (publicProfile?.uid) {
+      void syncFcmMutedChats(publicProfile.uid, mutedChatIds);
+    }
+  }, [mutedChatIds, publicProfile?.uid]);
 
   useEffect(() => {
     langRef.current = lang;
@@ -1277,35 +1496,43 @@ export default function App() {
     localStorage.setItem('kl_pinned_chats', JSON.stringify(pinnedChatIds));
   }, [pinnedChatIds]);
 
-  // Auth listener & OAuth Redirect capture (with offline fast-ready guard so offline Bluetooth/Code never hangs)
+  // Auth listener & OAuth Redirect capture (with instant offline profile hydration so LoopLy works smoothly offline)
   useEffect(() => {
-    void getRedirectResult(auth)
-      .then((result) => {
-        if (result) {
-          captureGmailTokenFromCredential(GoogleAuthProvider.credentialFromResult(result));
-          if (result.user) {
-            justSignedInUidRef.current = result.user.uid;
-            setAppLocked(false);
+    const isOfflineBoot = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (!isOfflineBoot) {
+      void getRedirectResult(auth)
+        .then((result) => {
+          if (result) {
+            captureGmailTokenFromCredential(GoogleAuthProvider.credentialFromResult(result));
+            if (result.user) {
+              justSignedInUidRef.current = result.user.uid;
+              setAppLocked(false);
+            }
           }
-        }
-      })
-      .catch((err) => {
-        const code = (err as { code?: string })?.code || '';
-        const msg = err instanceof Error ? err.message : '';
-        if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-          const host = typeof window !== 'undefined' ? window.location.hostname : '';
-          setAuthError(`UNAUTHORIZED_DOMAIN::${host}`);
-        } else if (code && code !== 'auth/popup-closed-by-user') {
-          setAuthError(formatFriendlyError(err) || msg);
-        }
-      });
+        })
+        .catch((err) => {
+          const code = (err as { code?: string })?.code || '';
+          const msg = err instanceof Error ? err.message : '';
+          if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+            const host = typeof window !== 'undefined' ? window.location.hostname : '';
+            setAuthError(`UNAUTHORIZED_DOMAIN::${host}`);
+          } else if (
+            code &&
+            code !== 'auth/popup-closed-by-user' &&
+            code !== 'auth/network-request-failed'
+          ) {
+            setAuthError(formatFriendlyError(err) || msg);
+          }
+        });
+    }
 
-    const offlineFallbackTimer =
-      typeof navigator !== 'undefined' && navigator.onLine === false
-        ? window.setTimeout(() => {
+    const offlineFallbackTimer = isOfflineBoot
+      ? window.setTimeout(() => {
+          if (!auth.currentUser) {
             setAuthReady(true);
-          }, 1400)
-        : null;
+          }
+        }, 3000)
+      : null;
 
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (offlineFallbackTimer !== null) {
@@ -1323,6 +1550,29 @@ export default function App() {
         setMessages([]);
         setAuthReady(true);
         return;
+      }
+
+      const cached = readCachedUserProfile(user.uid);
+      if (cached) {
+        const cachedChats = readCachedChats(user.uid);
+        setPublicProfile(cached.publicProfile);
+        setPrivateInfo(cached.privateInfo);
+        setAuthError('');
+        setAppLocked(
+          justSignedInUidRef.current === cached.publicProfile.uid
+            ? false
+            : isAppLockEnabled(cached.publicProfile.uid)
+        );
+        if (cached.privateInfo.language) {
+          setLang(normalizeAppLanguage(cached.privateInfo.language));
+        }
+        if (Array.isArray(cached.privateInfo.pinnedChatIds)) {
+          setPinnedChatIds(cached.privateInfo.pinnedChatIds.slice(0, LIMITS.PINNED_CHATS_MAX));
+        }
+        if (cachedChats.length > 0) {
+          setChats((prev) => (prev.length > 0 ? prev : cachedChats));
+        }
+        setAuthReady(true);
       }
 
       try {
@@ -1354,9 +1604,13 @@ export default function App() {
             return localPins;
           });
         }
-        void claimPendingEmailChats({ user, currentUser: pub }).catch(() => 0);
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void claimPendingEmailChats({ user, currentUser: pub }).catch(() => 0);
+        }
       } catch (err) {
-        setAuthError(formatFriendlyError(err));
+        if (!cached || (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          setAuthError(formatFriendlyError(err));
+        }
       } finally {
         setAuthReady(true);
       }
@@ -1557,11 +1811,45 @@ export default function App() {
   useEffect(() => {
     if (!publicProfile?.uid) {
       setStatuses([]);
+      setViewedStatusIds(new Set());
       return;
+    }
+    try {
+      const rawViewed = localStorage.getItem(`kl_viewed_statuses_${publicProfile.uid}`);
+      if (rawViewed) {
+        const parsed = JSON.parse(rawViewed);
+        if (Array.isArray(parsed)) {
+          setViewedStatusIds(new Set(parsed.filter((id): id is string => typeof id === 'string')));
+        }
+      } else {
+        setViewedStatusIds(new Set());
+      }
+    } catch {
+      setViewedStatusIds(new Set());
     }
     const peerIds = peerUidsKey ? peerUidsKey.split(',').filter(Boolean) : [];
     return subscribeStatusesForUids([publicProfile.uid, ...peerIds], setStatuses);
   }, [publicProfile?.uid, peerUidsKey]);
+
+  const markStatusViewed = useCallback((statusId: string) => {
+    if (!statusId) return;
+    const uid = publicProfileRef.current?.uid;
+    setViewedStatusIds((prev) => {
+      if (prev.has(statusId)) return prev;
+      const next = new Set(prev);
+      next.add(statusId);
+      const arr = Array.from(next);
+      const trimmed = arr.length > 300 ? arr.slice(-300) : arr;
+      if (uid) {
+        try {
+          localStorage.setItem(`kl_viewed_statuses_${uid}`, JSON.stringify(trimmed));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return arr.length > 300 ? new Set(trimmed) : next;
+    });
+  }, []);
 
   // Subscribe globally to incoming 1-on-1 Voice & Video calls
   useEffect(() => {
@@ -1593,6 +1881,8 @@ export default function App() {
           title: t(langRef.current, nextCall.mode === 'video' ? 'incomingVideoCall' : 'incomingVoiceCall'),
           body: `${nextCall.callerName}`,
           chatId: nextCall.chatId,
+          messageId: nextCall.id,
+          dedupeKey: `call:${nextCall.id}`,
           senderName: nextCall.callerName,
           icon: nextCall.callerPhoto || undefined,
           isCall: true,
@@ -1610,14 +1900,91 @@ export default function App() {
     return subscribeCallHistory(publicProfile.uid, setCallHistory);
   }, [publicProfile?.uid]);
 
-  // Subscribe to user's chats + play incoming chime & show alert banner on new messages
+  // Subscribe to user's chats + track exact unread message counts + play incoming chime & alert banner
   useEffect(() => {
     if (!publicProfile) {
       chatsInitializedRef.current = false;
       prevChatTimeRef.current.clear();
+      lastReadAtByChatIdRef.current = {};
+      setUnreadCountByChatId({});
+      setUnreadChatIds(new Set());
       return;
     }
-    const unsub = subscribeUserChats(publicProfile.uid, (list) => {
+    const uid = publicProfile.uid;
+    try {
+      const savedLastRead = JSON.parse(localStorage.getItem(`kl_last_read_at_${uid}`) || '{}');
+      if (savedLastRead && typeof savedLastRead === 'object') {
+        lastReadAtByChatIdRef.current = savedLastRead;
+      }
+      const savedCounts = JSON.parse(localStorage.getItem(`kl_unread_counts_${uid}`) || '{}');
+      if (savedCounts && typeof savedCounts === 'object') {
+        const cleanCounts: Record<string, number> = {};
+        const nextIds = new Set<string>();
+        for (const [cid, val] of Object.entries(savedCounts)) {
+          const num = typeof val === 'number' ? val : 0;
+          if (num > 0) {
+            cleanCounts[cid] = num;
+            nextIds.add(cid);
+          }
+        }
+        setUnreadCountByChatId(cleanCounts);
+        setUnreadChatIds(nextIds);
+      }
+    } catch {
+      // Ignore corrupt cache
+    }
+
+    const cachedChats = readCachedChats(uid);
+    if (cachedChats.length > 0) {
+      setChats((prev) => (prev.length > 0 ? prev : cachedChats));
+    }
+
+    let cancelled = false;
+
+    const syncExactUnreadForChat = async (chatId: string) => {
+      const isViewingNow =
+        workspaceViewRef.current === 'chat' &&
+        activeChatIdRef.current === chatId &&
+        !document.hidden &&
+        document.hasFocus();
+      if (isViewingNow) return;
+      const sinceMs = lastReadAtByChatIdRef.current[chatId] || 0;
+      const exactCount = await countUnreadMessagesForChat(chatId, uid, sinceMs);
+      if (cancelled) return;
+      const stillViewingNow =
+        workspaceViewRef.current === 'chat' &&
+        activeChatIdRef.current === chatId &&
+        !document.hidden &&
+        document.hasFocus();
+      if (stillViewingNow) return;
+      setUnreadCountByChatId((prev) => {
+        const currentVal = prev[chatId] || 0;
+        if (exactCount === currentVal) return prev;
+        const next = { ...prev };
+        if (exactCount > 0) {
+          next[chatId] = exactCount;
+        } else {
+          delete next[chatId];
+        }
+        try {
+          localStorage.setItem(`kl_unread_counts_${uid}`, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+      setUnreadChatIds((prev) => {
+        const has = prev.has(chatId);
+        if (exactCount > 0 && has) return prev;
+        if (exactCount === 0 && !has) return prev;
+        const next = new Set(prev);
+        if (exactCount > 0) next.add(chatId);
+        else next.delete(chatId);
+        return next;
+      });
+    };
+
+    const unsub = subscribeUserChats(uid, (list) => {
       if (chatsInitializedRef.current) {
         let shouldChime = false;
         const newlyUnread: string[] = [];
@@ -1629,84 +1996,152 @@ export default function App() {
           const isNewFromPeer =
             ts > prevTs &&
             c.lastMessageSenderId &&
-            c.lastMessageSenderId !== publicProfile.uid;
+            c.lastMessageSenderId !== uid;
 
-            if (isNewFromPeer) {
-              void markChatMessagesDelivered(c.id, publicProfile.uid, true);
-              const isViewingThisChat =
-                workspaceViewRef.current === 'chat' &&
-                activeChatIdRef.current === c.id &&
-                !document.hidden &&
-                document.hasFocus();
-              const isMutedChat = mutedChatIdsRef.current.includes(c.id);
-              const isSoundMutedChat = mutedSoundChatIdsRef.current.includes(c.id);
-              if (!isViewingThisChat) {
-                newlyUnread.push(c.id);
-                if (!isMutedChat && !isSoundMutedChat) {
-                  shouldChime = true;
-                }
-                if (!isMutedChat) {
-                  const senderProfile = c.lastMessageSenderId
-                    ? peerProfilesRef.current[c.lastMessageSenderId]
-                    : undefined;
-                  const senderName =
-                    senderProfile?.displayName ||
-                    (c.creatorId === publicProfile.uid
-                      ? c.peerName || c.title
-                      : c.creatorName || c.title);
-                  latestIncoming = {
-                    chatId: c.id,
-                    senderName,
-                    senderPhoto: senderProfile?.photoUrl || undefined,
-                    text: c.lastMessageText,
-                  };
-                }
+          if (isNewFromPeer) {
+            void markChatMessagesDelivered(c.id, uid, true);
+            const isViewingThisChat =
+              workspaceViewRef.current === 'chat' &&
+              activeChatIdRef.current === c.id &&
+              !document.hidden &&
+              document.hasFocus();
+            const isMutedChat = mutedChatIdsRef.current.includes(c.id);
+            const isSoundMutedChat = mutedSoundChatIdsRef.current.includes(c.id);
+            if (!isViewingThisChat) {
+              newlyUnread.push(c.id);
+              void syncExactUnreadForChat(c.id);
+              if (!isMutedChat && !isSoundMutedChat) {
+                shouldChime = true;
+              }
+              if (!isMutedChat) {
+                const senderProfile = c.lastMessageSenderId
+                  ? peerProfilesRef.current[c.lastMessageSenderId]
+                  : undefined;
+                const senderName =
+                  senderProfile?.displayName ||
+                  (c.creatorId === uid
+                    ? c.peerName || c.title
+                    : c.creatorName || c.title);
+                latestIncoming = {
+                  chatId: c.id,
+                  senderName,
+                  senderPhoto: senderProfile?.photoUrl || undefined,
+                  text: c.lastMessageText,
+                };
+              }
+            } else {
+              lastReadAtByChatIdRef.current[c.id] = Math.max(Date.now(), ts);
+              try {
+                localStorage.setItem(
+                  `kl_last_read_at_${uid}`,
+                  JSON.stringify(lastReadAtByChatIdRef.current)
+                );
+              } catch {
+                // Ignore storage errors
               }
             }
-            if (ts > 0) prevChatTimeRef.current.set(c.id, ts);
           }
-
-          if (shouldChime) void playIncomingTone();
-          if (latestIncoming) {
-            if (document.hidden || !document.hasFocus()) {
-              void showBackgroundNotification({
-                title: `${t(langRef.current, 'newMsgFrom')} ${latestIncoming.senderName}`,
-                body: latestIncoming.text || t(langRef.current, 'tapToOpen'),
-                chatId: latestIncoming.chatId,
-                senderName: latestIncoming.senderName,
-                icon: latestIncoming.senderPhoto,
-              });
-            }
-            setIncomingBanner(latestIncoming);
-            if (bannerTimeoutRef.current !== null) {
-              window.clearTimeout(bannerTimeoutRef.current);
-            }
-            bannerTimeoutRef.current = window.setTimeout(() => {
-              setIncomingBanner(null);
-            }, 4800);
-          }
-          if (newlyUnread.length > 0) {
-            setUnreadChatIds((prev) => {
-              const next = new Set(prev);
-              newlyUnread.forEach((id) => next.add(id));
-              return next;
-            });
-          }
-        } else {
-          for (const c of list) {
-            const ts = c.lastMessageAt?.toMillis?.() ?? 0;
-            if (ts > 0) prevChatTimeRef.current.set(c.id, ts);
-            if (c.participantIds.length > 1) {
-              void markChatMessagesDelivered(c.id, publicProfile.uid, false);
-            }
-          }
-          chatsInitializedRef.current = true;
+          if (ts > 0) prevChatTimeRef.current.set(c.id, ts);
         }
 
-        setChats(list);
-      }, (errMsg) => setChatError(errMsg));
-    return () => unsub();
+        if (shouldChime) void playIncomingTone();
+        if (latestIncoming) {
+          if (document.hidden || !document.hasFocus()) {
+            void showBackgroundNotification({
+              title: `${t(langRef.current, 'newMsgFrom')} ${latestIncoming.senderName}`,
+              body: latestIncoming.text || t(langRef.current, 'tapToOpen'),
+              chatId: latestIncoming.chatId,
+              senderName: latestIncoming.senderName,
+              icon: latestIncoming.senderPhoto,
+            });
+          }
+          setIncomingBanner(latestIncoming);
+          if (bannerTimeoutRef.current !== null) {
+            window.clearTimeout(bannerTimeoutRef.current);
+          }
+          bannerTimeoutRef.current = window.setTimeout(() => {
+            setIncomingBanner(null);
+          }, 4800);
+        }
+        if (newlyUnread.length > 0) {
+          setUnreadCountByChatId((prev) => {
+            const next = { ...prev };
+            newlyUnread.forEach((id) => {
+              next[id] = Math.min(999, (next[id] || 0) + 1);
+            });
+            try {
+              localStorage.setItem(`kl_unread_counts_${uid}`, JSON.stringify(next));
+            } catch {
+              // Ignore storage errors
+            }
+            return next;
+          });
+          setUnreadChatIds((prev) => {
+            const next = new Set(prev);
+            newlyUnread.forEach((id) => next.add(id));
+            return next;
+          });
+          triggerBellPulse(undefined, newlyUnread.length);
+        }
+      } else {
+        const unreadCandidates: string[] = [];
+        for (const c of list) {
+          const ts = c.lastMessageAt?.toMillis?.() ?? 0;
+          if (ts > 0) prevChatTimeRef.current.set(c.id, ts);
+          if (c.participantIds.length > 1) {
+            void markChatMessagesDelivered(c.id, uid, false);
+          }
+          const lastRead = lastReadAtByChatIdRef.current[c.id] ?? 0;
+          if (
+            c.lastMessageSenderId &&
+            c.lastMessageSenderId !== uid &&
+            c.id !== activeChatIdRef.current &&
+            (ts === 0 || ts > lastRead)
+          ) {
+            unreadCandidates.push(c.id);
+          }
+        }
+        chatsInitializedRef.current = true;
+        if (unreadCandidates.length > 0) {
+          unreadCandidates.slice(0, 20).forEach((cid) => {
+            void syncExactUnreadForChat(cid);
+          });
+        }
+      }
+
+      writeCachedChats(uid, list);
+      setChats(list);
+    }, (errMsg) => {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        setChatError(errMsg);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [publicProfile]);
+
+  // Synchronize pending server-confirmed Delivered receipts when device reconnects or returns to foreground
+  useEffect(() => {
+    const uid = publicProfile?.uid;
+    if (!uid) return;
+    const syncOnReconnect = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void syncPendingDeliveredChats(chatsRef.current, uid);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncOnReconnect();
+      }
+    };
+    window.addEventListener('online', syncOnReconnect);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', syncOnReconnect);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [publicProfile?.uid]);
 
   // Subscribe to active chat messages, reactions, and typing indicators
   useEffect(() => {
@@ -1716,6 +2151,8 @@ export default function App() {
       setReactions([]);
       return;
     }
+    const cachedMsgs = readCachedChatMessages(activeChatId);
+    setMessages(cachedMsgs);
     let initialSnapshotDelivered = false;
     const knownInChatIds = new Set<string>();
     const arrivalTimers: number[] = [];
@@ -1783,9 +2220,14 @@ export default function App() {
           return { ...prev, [activeChatId]: remaining };
         });
 
+        writeCachedChatMessages(activeChatId, msgs);
         setMessages(msgs);
       },
-      (errMsg) => setChatError(errMsg)
+      (errMsg) => {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          setChatError(errMsg);
+        }
+      }
     );
     const unsubReacts = subscribeChatReactions(activeChatId, setReactions);
 
@@ -1932,6 +2374,32 @@ export default function App() {
     const receiptsEnabled = privateInfo?.readReceiptsEnabled !== false;
     const tryMarkSeen = () => {
       if (document.visibilityState === 'visible') {
+        lastReadAtByChatIdRef.current[activeChatId] = Date.now();
+        try {
+          localStorage.setItem(
+            `kl_last_read_at_${uid}`,
+            JSON.stringify(lastReadAtByChatIdRef.current)
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        setUnreadCountByChatId((prev) => {
+          if (!prev[activeChatId]) return prev;
+          const next = { ...prev };
+          delete next[activeChatId];
+          try {
+            localStorage.setItem(`kl_unread_counts_${uid}`, JSON.stringify(next));
+          } catch {
+            // Ignore storage errors
+          }
+          return next;
+        });
+        setUnreadChatIds((prev) => {
+          if (!prev.has(activeChatId)) return prev;
+          const next = new Set(prev);
+          next.delete(activeChatId);
+          return next;
+        });
         void markChatMessagesSeen(activeChatId, uid, messages, receiptsEnabled);
       }
     };
@@ -2196,7 +2664,7 @@ export default function App() {
     const matches = chats.filter((chat) => {
       if (filterTab === 'unread') {
         if (!unreadChatIds.has(chat.id)) return false;
-      } else if (filterTab !== 'all' && chat.channel !== filterTab) {
+      } else if (filterTab !== 'all' && filterTab !== 'status' && chat.channel !== filterTab) {
         return false;
       }
       if (!searchQuery.trim()) return true;
@@ -2246,6 +2714,98 @@ export default function App() {
     },
     [publicProfile?.uid, lang]
   );
+
+  const cancelChatRowLongPress = useCallback(() => {
+    if (chatRowLongPressTimerRef.current !== null) {
+      window.clearTimeout(chatRowLongPressTimerRef.current);
+      chatRowLongPressTimerRef.current = null;
+    }
+    chatRowLongPressStartRef.current = null;
+  }, []);
+
+  const openChatLongPressActions = useCallback(
+    (payload: {
+      chat?: ChatRoom;
+      peerUid?: string;
+      displayName: string;
+      photoUrl?: string;
+      subtitle?: string;
+    }) => {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(14);
+        }
+      } catch {
+        // Ignore haptic failure
+      }
+      setChatLongPressMenu({
+        ...payload,
+        confirmDelete: false,
+        busy: false,
+      });
+    },
+    []
+  );
+
+  const startChatRowLongPress = useCallback(
+    (
+      e: React.PointerEvent,
+      payload: {
+        chat?: ChatRoom;
+        peerUid?: string;
+        displayName: string;
+        photoUrl?: string;
+        subtitle?: string;
+      }
+    ) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      cancelChatRowLongPress();
+      chatRowLongPressFiredRef.current = false;
+      chatRowLongPressStartRef.current = { x: e.clientX, y: e.clientY };
+      chatRowLongPressTimerRef.current = window.setTimeout(() => {
+        chatRowLongPressTimerRef.current = null;
+        chatRowLongPressStartRef.current = null;
+        chatRowLongPressFiredRef.current = true;
+        openChatLongPressActions(payload);
+      }, 450);
+    },
+    [cancelChatRowLongPress, openChatLongPressActions]
+  );
+
+  const moveChatRowLongPress = useCallback(
+    (e: React.PointerEvent) => {
+      const start = chatRowLongPressStartRef.current;
+      if (!start) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+        cancelChatRowLongPress();
+      }
+    },
+    [cancelChatRowLongPress]
+  );
+
+  const endChatRowLongPress = useCallback(() => {
+    cancelChatRowLongPress();
+    if (chatRowLongPressFiredRef.current) {
+      window.setTimeout(() => {
+        chatRowLongPressFiredRef.current = false;
+      }, 120);
+    }
+  }, [cancelChatRowLongPress]);
+
+  useEffect(() => {
+    return () => cancelChatRowLongPress();
+  }, [cancelChatRowLongPress]);
+
+  useEffect(() => {
+    if (!chatLongPressMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !chatLongPressMenu.busy) {
+        setChatLongPressMenu(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chatLongPressMenu]);
 
   // Fast 3-letter global user profile search synchronized with sidebar search input
   useEffect(() => {
@@ -2324,9 +2884,17 @@ export default function App() {
   }, [searchQuery, publicProfile?.uid, peerProfiles, privateInfo?.blockedUids]);
 
   const unreadChats = useMemo(
-    () => chats.filter((c) => unreadChatIds.has(c.id)),
-    [chats, unreadChatIds]
+    () => chats.filter((c) => unreadChatIds.has(c.id) || (unreadCountByChatId[c.id] ?? 0) > 0),
+    [chats, unreadChatIds, unreadCountByChatId]
   );
+
+  const statusAuthorUids = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of statuses) {
+      if (s.uid && !viewedStatusIds.has(s.id)) set.add(s.uid);
+    }
+    return set;
+  }, [statuses, viewedStatusIds]);
 
   const validatePreAuthRequirements = (): { ageVerified18Plus: true } | null => {
     if (!age18Confirmed) {
@@ -2500,6 +3068,7 @@ export default function App() {
       });
       await updateUserPresence(publicProfile.uid, 'offline');
     }
+    await unregisterFcmDeviceToken(auth.currentUser?.uid || publicProfile?.uid);
     await unregisterPushSubscriptionOnSignOut(auth.currentUser);
     pushDetailsRef.current = null;
     setPushRegistered(false);
@@ -2794,10 +3363,12 @@ export default function App() {
       });
 
       let pushRes = { deliveredCount: 0, webPushCount: 0, wsCount: 0 };
-      if (firebaseUser && recipientUids.length > 0 && targetChat.channel !== 'nearby') {
+      const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (isOnlineNow && firebaseUser && recipientUids.length > 0 && targetChat.channel !== 'nearby') {
         pushRes = await dispatchDevicePushNotification({
           user: firebaseUser,
           chatId: targetChat.id,
+          messageId: clientMsgId,
           recipientUids,
           senderName: publicProfile.displayName,
           senderPhoto: publicProfile.photoUrl,
@@ -2808,7 +3379,13 @@ export default function App() {
       const peerProfile = getChatPeerProfile(targetChat);
       const nowMs = Date.now();
       const peerOnlineNow = isPeerOnline(peerProfile, nowMs);
-      if (!peerOnlineNow && pushRes.deliveredCount > 0) {
+      if (!isOnlineNow) {
+        setPushToast(t(lang, 'offlineQueuedToast'));
+        if (pushToastTimerRef.current !== null) {
+          window.clearTimeout(pushToastTimerRef.current);
+        }
+        pushToastTimerRef.current = window.setTimeout(() => setPushToast(''), 2600);
+      } else if (!peerOnlineNow && pushRes.deliveredCount > 0) {
         setPushToast(t(lang, 'pushDeliveredToast'));
         if (pushToastTimerRef.current !== null) {
           window.clearTimeout(pushToastTimerRef.current);
@@ -2818,6 +3395,7 @@ export default function App() {
 
       const isOptedOut = offlineAlertOptOutChats.includes(targetChat.id);
       if (
+        isOnlineNow &&
         !peerOnlineNow &&
         pushRes.deliveredCount === 0 &&
         targetChat.channel !== 'nearby' &&
@@ -3109,10 +3687,44 @@ export default function App() {
     setPendingAttachment(null);
     setChatError('');
     setIncomingBanner((prev) => (prev?.chatId === chatId ? null : prev));
+    const uid = publicProfile?.uid;
+    const chatObj = chats.find((c) => c.id === chatId);
+    const chatLatestTs = chatObj?.lastMessageAt?.toMillis?.() ?? 0;
+    lastReadAtByChatIdRef.current[chatId] = Math.max(
+      lastReadAtByChatIdRef.current[chatId] || 0,
+      Date.now(),
+      chatLatestTs
+    );
+    if (uid) {
+      try {
+        localStorage.setItem(
+          `kl_last_read_at_${uid}`,
+          JSON.stringify(lastReadAtByChatIdRef.current)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    setUnreadCountByChatId((prev) => {
+      if (!prev[chatId]) return prev;
+      const next = { ...prev };
+      delete next[chatId];
+      if (uid) {
+        try {
+          localStorage.setItem(`kl_unread_counts_${uid}`, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return next;
+    });
     setUnreadChatIds((prev) => {
       if (!prev.has(chatId)) return prev;
       const next = new Set(prev);
       next.delete(chatId);
+      if (next.size === 0) {
+        setBgFcmUnreadCount(0);
+      }
       return next;
     });
   };
@@ -3184,6 +3796,7 @@ export default function App() {
       void dispatchDevicePushNotification({
         user: firebaseUser,
         chatId: chat.id,
+        messageId: callId,
         recipientUids: [peerUid],
         senderName: publicProfile.displayName,
         senderPhoto: publicProfile.photoUrl,
@@ -3213,14 +3826,17 @@ export default function App() {
 
   if (!authReady) {
     appBody = (
-      <div className="min-h-[100dvh] flex items-center justify-center bg-[#f6f8fc] dark:bg-[#080a0f] p-6">
-        <div className="w-7 h-7 border-2 border-[var(--looply-accent)] border-t-transparent rounded-full animate-spin" />
+      <div
+        className="min-h-[100dvh] flex items-center justify-center bg-[#f6f8fc] dark:bg-[#080a0f] p-6 select-none"
+        aria-hidden="true"
+      >
+        {splashDismissed && <LoopLyLogo variant="splash" />}
       </div>
     );
   } else if (!firebaseUser || !publicProfile || !privateInfo) {
     if (guestBluetoothOpen) {
       appBody = (
-        <div className="h-[100dvh] w-full flex flex-col bg-[#f6f8fc] dark:bg-[#080a0f]">
+        <div className="h-[100dvh] w-full flex flex-col bg-[#f6f8fc] dark:bg-[#080a0f] pt-[env(safe-area-inset-top,0px)]">
           <BluetoothNearbyPanel
             lang={lang}
             currentUser={null}
@@ -3242,7 +3858,7 @@ export default function App() {
       appBody = (
       <div className="h-[100dvh] w-full overflow-y-auto overflow-x-hidden overscroll-y-auto bg-[#f6f8fc] dark:bg-[#080a0f] bg-[radial-gradient(ellipse_at_top_right,rgba(37,99,235,0.08),transparent_52%)] dark:bg-[radial-gradient(ellipse_at_top_right,rgba(59,130,246,0.11),transparent_52%)] flex flex-col">
         {/* Clean 3-zone Top Bar */}
-        <header className="sticky top-0 z-30 shrink-0 px-3 sm:px-6 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-white/[0.08] bg-white/88 dark:bg-[#0b0e15]/90 backdrop-blur-2xl flex items-center justify-between gap-2 sm:gap-6">
+        <header className="sticky top-0 z-30 shrink-0 px-3 sm:px-6 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 sm:py-3.5 border-b border-slate-200/80 dark:border-white/[0.08] bg-white/88 dark:bg-[#0b0e15]/90 backdrop-blur-2xl flex items-center justify-between gap-2 sm:gap-6">
           <LoopLyLogo variant="compact" className="shrink-0" />
 
           <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-400">
@@ -3449,6 +4065,36 @@ export default function App() {
               </div>
 
               <div className="space-y-3.5">
+                {!isOnline && (
+                  <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50/95 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-700/60 space-y-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+                        <WifiOff className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-xs font-bold text-amber-950 dark:text-amber-200">
+                          {t(lang, 'offlineLoginNoticeTitle')}
+                        </div>
+                        <p className="text-[11px] text-amber-900/90 dark:text-amber-200/85 leading-relaxed">
+                          {t(lang, 'offlineLoginNoticeDesc')}
+                        </p>
+                      </div>
+                    </div>
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.98 }}
+                      onClick={() => {
+                        unlockAudioNow();
+                        setGuestBluetoothOpen(true);
+                      }}
+                      className="w-full min-h-[42px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-2"
+                    >
+                      <Wifi className="w-4 h-4" />
+                      <span>{t(lang, 'offlineLoginActionBtn')}</span>
+                    </motion.button>
+                  </div>
+                )}
+
                 {authError && (
                   <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 leading-relaxed space-y-2">
                     {authError.startsWith('UNAUTHORIZED_DOMAIN::') ? (
@@ -3694,7 +4340,11 @@ export default function App() {
                   onClick={handleGoogleSignIn}
                   className="w-full min-h-[48px] px-6 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[var(--looply-accent-fg)] text-sm font-bold shadow-lg shadow-slate-900/10 dark:shadow-black/45 transition-all flex items-center justify-center gap-2.5"
                 >
-                  <Mail className="w-4 h-4" />
+                  {authLoading ? (
+                    <LoopLyDotsWave size="md" />
+                  ) : (
+                    <Mail className="w-4 h-4" />
+                  )}
                   {authLoading ? t(lang, 'signingIn') : t(lang, 'signInGoogle')}
                 </motion.button>
 
@@ -3710,10 +4360,16 @@ export default function App() {
                   <span>{t(lang, 'redirectLoginBtn')}</span>
                 </button>
 
-                {(!age18Confirmed || !agreeTerms || !agreePrivacy || !agreeSecurity) && (
+                {(!age18Confirmed || !agreeTerms || !agreePrivacy || !agreeSecurity) ? (
                   <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 text-center sm:text-left">
                     {!age18Confirmed ? t(lang, 'age18TickError') : t(lang, 'consentRequiredHint')}
                   </p>
+                ) : (
+                  !isOnline && (
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 text-center sm:text-left">
+                      {t(lang, 'offlineNeedsInternetHint')}
+                    </p>
+                  )
                 )}
 
                 <motion.button
@@ -3838,7 +4494,7 @@ export default function App() {
     }
   } else {
     appBody = (
-    <div className="relative h-[100dvh] w-full overflow-hidden flex bg-[#f6f8fc] dark:bg-[#080a0f] text-slate-900 dark:text-slate-100">
+    <div className="relative h-[100dvh] w-full pt-[env(safe-area-inset-top,0px)] overflow-hidden flex bg-[#f6f8fc] dark:bg-[#080a0f] text-slate-900 dark:text-slate-100">
       {/* Floating Incoming Message Notification Banner (plays with tone) */}
       <AnimatePresence>
         {incomingBanner && (
@@ -3932,8 +4588,10 @@ export default function App() {
             }`}
           >
             <MessageSquare className="w-5 h-5" />
-            {unreadChats.length > 0 && (
-              <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-amber-400 animate-pulse ring-2 ring-white dark:ring-[#0b0e15]" />
+            {totalUnreadMessages > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold font-mono-tabular leading-none flex items-center justify-center ring-2 ring-white dark:ring-[#0b0e15]">
+                {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
+              </span>
             )}
           </button>
 
@@ -4007,7 +4665,7 @@ export default function App() {
             }}
             title={t(lang, 'settingsTab')}
             aria-label="Settings"
-            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+            className="w-10 h-10 rounded-xl flex items-center justify-center settings-btn-secondary text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 active:scale-90 active:-rotate-12"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -4020,13 +4678,14 @@ export default function App() {
             }}
             title={publicProfile.displayName}
             aria-label={publicProfile.displayName}
-            className="rounded-full p-0.5 hover:ring-2 hover:ring-[var(--looply-accent-border)] transition-all"
+            className="rounded-full p-0.5 hover:ring-2 hover:ring-[var(--looply-accent-border)] transition-[transform,box-shadow] duration-150"
           >
             <UserAvatar
               name={publicProfile.displayName}
               photoUrl={publicProfile.photoUrl}
               size="sm"
               isOnline={publicProfile.showOnlineStatus !== false}
+              hasStatus={statusAuthorUids.has(publicProfile.uid)}
               ringColorClass="ring-white dark:ring-[#0b0e15]"
             />
           </button>
@@ -4074,215 +4733,6 @@ export default function App() {
             >
               <MessageSquarePlus className="w-4 h-4" />
             </button>
-            {/* Workable Interactive Notification Center Bell */}
-            <div ref={notifContainerRef} className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  unlockAudioNow();
-                  setNotifOpen((prev) => !prev);
-                }}
-                title={t(lang, 'notificationsTitle')}
-                aria-label={t(lang, 'notificationsTitle')}
-                aria-expanded={notifOpen}
-                className={`relative min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl transition-colors ${
-                  notifOpen
-                    ? 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)]'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]'
-                }`}
-              >
-                {unreadChats.length > 0 || notifPermission === 'granted' ? (
-                  <BellRing
-                    className={`w-4 h-4 ${
-                      unreadChats.length > 0
-                        ? 'text-amber-500 animate-pulse'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                    }`}
-                  />
-                ) : (
-                  <Bell className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-                )}
-                {unreadChats.length > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-[#0f131c]">
-                    {unreadChats.length > 9 ? '9+' : unreadChats.length}
-                  </span>
-                )}
-              </button>
-
-              <AnimatePresence>
-                {notifOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6, scale: 0.97 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 4, scale: 0.97 }}
-                    transition={{ duration: 0.14 }}
-                    className="fixed top-[60px] left-3 right-3 sm:left-4 sm:right-auto sm:w-[340px] max-w-[calc(100vw-24px)] glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-2xl shadow-2xl z-50 overflow-hidden"
-                  >
-                    <div className="px-4 py-3 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <BellRing className="w-4 h-4 text-[var(--looply-accent-text)]" />
-                        <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                          {t(lang, 'notificationsTitle')}
-                        </span>
-                        {unreadChats.length > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 text-[10px] font-bold font-mono-tabular">
-                            {unreadChats.length}
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={unreadChatIds.size === 0}
-                        onClick={() => setUnreadChatIds(new Set())}
-                        aria-label={t(lang, 'clearAllNotifications')}
-                        className="min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors bg-slate-100 dark:bg-[#141924] hover:bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] border border-slate-200/80 dark:border-white/[0.08] disabled:opacity-40 disabled:pointer-events-none shrink-0"
-                      >
-                        <Trash2 className="w-3 h-3 shrink-0" />
-                        <span>{t(lang, 'clearAllNotifications')}</span>
-                      </button>
-                    </div>
-
-                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06]">
-                      {unreadChats.length === 0 ? (
-                        <div className="px-4 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
-                          {t(lang, 'noUnreadNotifications')}
-                        </div>
-                      ) : (
-                        unreadChats.map((c) => {
-                          const chatName = getChatDisplayName(c);
-                          const peer = getChatPeerProfile(c);
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => {
-                                openChat(c.id);
-                                setNotifOpen(false);
-                              }}
-                              className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-[#141924] transition-colors"
-                            >
-                              <UserAvatar
-                                name={chatName}
-                                photoUrl={peer?.photoUrl}
-                                size="sm"
-                                isOnline={isPeerOnline(peer, nowTick)}
-                                hasUnread
-                                ringColorClass="ring-white dark:ring-[#0f131c]"
-                              />
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                                    {chatName}
-                                  </span>
-                                  <span className="text-[10px] text-slate-400 shrink-0 font-mono-tabular">
-                                    {formatTime(c.lastMessageAt)}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                                  {c.lastMessageText || t(lang, 'tapToOpen')}
-                                </p>
-                              </div>
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
-
-                    <div className="p-3 bg-slate-50/90 dark:bg-[#0b0e15] border-t border-slate-200/80 dark:border-white/[0.08] space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-600 dark:text-slate-300 font-medium">
-                          {t(lang, 'soundAlertsLabel')}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={toggleSound}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                            soundOn
-                              ? 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)]'
-                              : 'bg-slate-200 dark:bg-[#181e2c] text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          {soundOn ? 'ON' : 'OFF'}
-                        </button>
-                      </div>
-
-                      {notifPermission !== 'unsupported' && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="text-slate-600 dark:text-slate-300 font-medium">
-                              {t(lang, 'pushAlertsLabel')}
-                            </span>
-                            {notifPermission === 'granted' ? (
-                              pushRegistered ? (
-                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                                  {t(lang, 'instantPushActiveLabel')}
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={pushSyncing}
-                                  onClick={() => void handleRepairPushSync()}
-                                  className="px-2.5 py-1 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-[11px] font-semibold disabled:opacity-60"
-                                >
-                                  {pushSyncing ? t(lang, 'pushSyncingBtn') : t(lang, 'syncPushBtn')}
-                                </button>
-                              )
-                            ) : notifPermission === 'denied' ? (
-                              <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                                {t(lang, 'alertsBlockedBtn')}
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={handleRequestBgNotifications}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
-                              >
-                                {t(lang, 'enableAlertsBtn')}
-                              </button>
-                            )}
-                          </div>
-                          {notifPermission === 'denied' && (
-                            <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">
-                              {t(lang, 'deniedPushHint')}
-                            </p>
-                          )}
-                          {typeof navigator !== 'undefined' &&
-                            /iPad|iPhone|iPod/.test(navigator.userAgent) &&
-                            !window.matchMedia?.('(display-mode: standalone)').matches && (
-                              <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
-                                {t(lang, 'iosInstallPushHint')}
-                              </p>
-                            )}
-                          {isNativeApkRuntime() && (
-                            <p className="text-[10px] leading-snug text-amber-600 dark:text-amber-400">
-                              {t(lang, 'apkClosedPushHint')}
-                            </p>
-                          )}
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => void handleTestAlert()}
-                        className="w-full min-h-[34px] px-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <BellRing className="w-3.5 h-3.5 text-[var(--looply-accent-text)]" />
-                        <span>{t(lang, 'testAlertBtn')}</span>
-                      </button>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-            <button
-              type="button"
-              onClick={toggleSound}
-              title={soundOn ? t(lang, 'soundOn') : t(lang, 'soundOff')}
-              aria-label={soundOn ? t(lang, 'soundOn') : t(lang, 'soundOff')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#181e2c] transition-colors"
-            >
-              {soundOn ? <Volume2 className="w-4 h-4 text-[var(--looply-accent-text)]" /> : <VolumeX className="w-4 h-4" />}
-            </button>
             <button
               type="button"
               onClick={cycleThemeMode}
@@ -4317,7 +4767,7 @@ export default function App() {
                 setProfileModalOpen(true);
               }}
               aria-label="Settings"
-              className="md:hidden min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] transition-colors"
+              className="md:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl settings-btn-secondary text-slate-600 dark:text-slate-300 active:scale-90 active:-rotate-12"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -4335,7 +4785,7 @@ export default function App() {
           />
         )}
 
-        {/* Search & Channel Filter */}
+        {/* Search & Channel Filter (All | Unread | Status) */}
         <div className="p-3 space-y-2.5 border-b border-slate-200/70 dark:border-white/[0.08] shrink-0">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
@@ -4363,166 +4813,42 @@ export default function App() {
             </p>
           )}
 
-          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100/90 dark:bg-[#0b0e15] border border-slate-200/70 dark:border-white/[0.08] rounded-xl">
+          <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100/90 dark:bg-[#0b0e15] border border-slate-200/70 dark:border-white/[0.08] rounded-xl">
             {(
               [
                 { id: 'all', label: t(lang, 'allChats') },
                 { id: 'unread', label: t(lang, 'unreadFilterLabel') },
+                { id: 'status', label: t(lang, 'statusTabLabel') },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilterTab(tab.id)}
-                className={`py-1.5 px-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate ${
-                  filterTab === tab.id
-                    ? 'bg-white dark:bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 24h Status / Stories Strip */}
-        {(() => {
-          const myStatuses = statuses.filter((s) => s.uid === publicProfile.uid);
-          const friendStatusGroups = new Map<string, UserStatus[]>();
-          for (const s of statuses) {
-            if (s.uid === publicProfile.uid) continue;
-            const list = friendStatusGroups.get(s.uid) || [];
-            list.push(s);
-            friendStatusGroups.set(s.uid, list);
-          }
-
-          return (
-            <div className="px-3 py-2.5 border-b border-slate-200/70 dark:border-white/[0.08] flex items-center gap-3 overflow-x-auto shrink-0">
-              {/* My Status */}
-              <div className="flex flex-col items-center gap-1 shrink-0">
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (myStatuses.length > 0) {
-                        setStatusViewer({
-                          statuses: myStatuses,
-                          initialIndex: 0,
-                          authorOnline: true,
-                        });
-                      } else {
-                        setStatusCreateOpen(true);
-                      }
-                    }}
-                    className={`relative overflow-hidden w-12 h-12 rounded-full p-0.5 flex items-center justify-center transition-transform active:scale-95 ${
-                      myStatuses.length > 0
-                        ? 'bg-gradient-to-tr from-blue-600 to-emerald-500'
-                        : 'border-2 border-dashed border-slate-300 dark:border-white/20'
-                    }`}
-                    title={t(lang, 'myStatus')}
-                  >
-                    {publicProfile.photoUrl ? (
-                      <img
-                        src={publicProfile.photoUrl}
-                        alt={publicProfile.displayName}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full rounded-full object-cover border border-white/75 dark:border-[#0f131c] ring-1 ring-slate-900/5"
-                      />
-                    ) : (
-                      <div className="w-full h-full rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] flex items-center justify-center font-bold text-sm border border-white/75 dark:border-[#0f131c]">
-                        {publicProfile.displayName.slice(0, 1).toUpperCase()}
-                      </div>
-                    )}
+            ).map((tab) => {
+              const hasFriendStatusDot =
+                tab.id === 'status' &&
+                statuses.some(
+                  (s) => s.uid && s.uid !== publicProfile.uid && !viewedStatusIds.has(s.id)
+                );
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilterTab(tab.id)}
+                  className={`py-1.5 px-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate inline-flex items-center justify-center gap-1.5 ${
+                    filterTab === tab.id
+                      ? 'bg-white dark:bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)] shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {hasFriendStatusDot && (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-0.5 rounded-full bg-gradient-to-b from-white/35 via-white/5 to-transparent ring-1 ring-inset ring-white/60 shadow-[inset_0_1.5px_3px_rgba(255,255,255,0.75)]"
+                      className="w-1.5 h-1.5 rounded-full bg-lime-500 dark:bg-lime-400 shrink-0"
                     />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStatusCreateOpen(true)}
-                    aria-label={t(lang, 'addStatus')}
-                    className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] flex items-center justify-center ring-2 ring-white dark:ring-[#0f131c]"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
-                </div>
-                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400 max-w-[56px] truncate">
-                  {t(lang, 'myStatus')}
-                </span>
-              </div>
-
-              {/* Friends' Active 24h Statuses */}
-              {Array.from(friendStatusGroups.entries()).map(([uid, group]) => {
-                const first = group[0];
-                const peerProf = peerProfiles[uid];
-                const showPres = canSeePeerPresence(peerProf, true);
-                const online = isPeerOnline(peerProf, nowTick, true);
-                const statusAuthorPhoto = peerProf ? peerProf.photoUrl : first.photoUrl;
-                const statusAuthorName = peerProf?.displayName || first.displayName;
-                return (
-                  <motion.button
-                    key={uid}
-                    type="button"
-                    whileHover={{ scale: 1.06 }}
-                    whileTap={{ scale: 0.94 }}
-                    onClick={() =>
-                      setStatusViewer({
-                        statuses: group,
-                        initialIndex: 0,
-                        authorOnline: showPres ? online : undefined,
-                      })
-                    }
-                    className="flex flex-col items-center gap-1 shrink-0 group"
-                  >
-                    <div className="relative w-12 h-12 rounded-full p-0.5 bg-gradient-to-tr from-emerald-500 to-blue-600">
-                      {online && (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute -inset-[3px] rounded-full border-2 border-emerald-500 animate-pulse"
-                        />
-                      )}
-                      {first.mediaType === 'image' && first.imageData ? (
-                        <img
-                          src={first.imageData}
-                          alt={statusAuthorName}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full rounded-full object-cover border-2 border-white dark:border-[#0f131c]"
-                        />
-                      ) : statusAuthorPhoto ? (
-                        <img
-                          src={statusAuthorPhoto}
-                          alt={statusAuthorName}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full rounded-full object-cover border-2 border-white dark:border-[#0f131c]"
-                        />
-                      ) : (
-                        <div
-                          className={`w-full h-full rounded-full flex items-center justify-center text-white font-bold text-sm border-2 border-white dark:border-[#0f131c] ${
-                            STATUS_GRADIENTS[first.bgGradient] || STATUS_GRADIENTS.blue
-                          }`}
-                        >
-                          {statusAuthorName.slice(0, 1).toUpperCase()}
-                        </div>
-                      )}
-                      {showPres && (
-                        <span
-                          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ring-white dark:ring-[#0f131c] ${
-                            online ? 'bg-emerald-500' : 'bg-rose-500'
-                          }`}
-                        />
-                      )}
-                    </div>
-                    <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 max-w-[56px] truncate">
-                      {statusAuthorName.split(' ')[0]}
-                    </span>
-                  </motion.button>
-                );
-              })}
-            </div>
-          );
-        })()}
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {notifPermission === 'default' && !notifBannerDismissed && !isNativeApkRuntime() && (
           <section className="mx-3 mt-2.5 px-3 py-2 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] flex items-center justify-between gap-2 shrink-0">
@@ -4552,13 +4878,164 @@ export default function App() {
           </section>
         )}
 
-        {/* Chat List with Blinking Green Online Ring + Red Offline Dot + Blinking Yellow Unread Dot */}
+        {/* Chat List or Integrated Status View */}
         <div
           className={`flex-1 min-h-0 px-3 pt-3 space-y-1 chat-list-scroll${
             hasNetlifyBadge ? ' has-netlify-badge' : ''
           }`}
         >
-          {filteredChats.length === 0 && !(searchQuery.trim() && Array.from(searchQuery.trim()).length >= 3) ? (
+          {filterTab === 'status' ? (() => {
+            const myStatuses = statuses.filter((s) => s.uid === publicProfile.uid);
+            const friendStatusGroups = new Map<string, UserStatus[]>();
+            for (const s of statuses) {
+              if (s.uid === publicProfile.uid) continue;
+              const list = friendStatusGroups.get(s.uid) || [];
+              list.push(s);
+              friendStatusGroups.set(s.uid, list);
+            }
+            const qStatus = searchQuery.trim().toLowerCase();
+            const friendEntries = Array.from(friendStatusGroups.entries()).filter(([uid, group]) => {
+              if (!qStatus) return true;
+              const first = group[0];
+              const peerProf = peerProfiles[uid];
+              const authorName = (peerProf?.displayName || first.displayName || '').toLowerCase();
+              return (
+                authorName.includes(qStatus) ||
+                group.some((st) => (st.text || '').toLowerCase().includes(qStatus))
+              );
+            });
+
+            return (
+              <div className="space-y-2 pb-2">
+                {/* My Status Row */}
+                <div className="chat-row-item rounded-xl p-2 bg-slate-50/90 dark:bg-[#141924]/85 border border-slate-200/75 dark:border-white/[0.08] flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (myStatuses.length > 0) {
+                        const firstUnseen = myStatuses.findIndex((s) => !viewedStatusIds.has(s.id));
+                        setStatusViewer({
+                          statuses: myStatuses,
+                          initialIndex: firstUnseen >= 0 ? firstUnseen : 0,
+                          authorOnline: true,
+                        });
+                      } else {
+                        setStatusCreateOpen(true);
+                      }
+                    }}
+                    className="flex-1 min-w-0 flex items-center gap-3 text-left rounded-lg active:scale-[0.99] transition-transform duration-150"
+                  >
+                    <UserAvatar
+                      name={publicProfile.displayName}
+                      photoUrl={publicProfile.photoUrl}
+                      size="lg"
+                      hasStatus={statusAuthorUids.has(publicProfile.uid)}
+                      ringColorClass="ring-white dark:ring-[#141924]"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {t(lang, 'myStatus')}
+                        </span>
+                        {myStatuses.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-lime-500/15 text-lime-600 dark:text-lime-400 text-[10px] font-bold font-mono-tabular">
+                            {myStatuses.length}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {myStatuses.length > 0
+                          ? t(lang, 'tapToViewStatus')
+                          : t(lang, 'tapToAddStatus')}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusCreateOpen(true)}
+                    aria-label={t(lang, 'addStatus')}
+                    className="shrink-0 min-h-[34px] px-2.5 rounded-xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] text-[var(--looply-accent-fg)] text-xs font-semibold inline-flex items-center gap-1 shadow-xs active:scale-95 transition-transform duration-150"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t(lang, 'addStatus')}</span>
+                  </button>
+                </div>
+
+                {/* Friends' 24h Statuses */}
+                {friendEntries.length === 0 ? (
+                  <div className="py-8 px-4 text-center space-y-2">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {t(lang, 'statusEmptyFriends')}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {friendEntries.map(([uid, group]) => {
+                      const first = group[0];
+                      const latest = group[group.length - 1] || first;
+                      const peerProf = peerProfiles[uid];
+                      const showPres = canSeePeerPresence(peerProf, true);
+                      const online = isPeerOnline(peerProf, nowTick, true);
+                      const statusAuthorPhoto = peerProf ? peerProf.photoUrl : first.photoUrl;
+                      const statusAuthorName = peerProf?.displayName || first.displayName;
+                      const previewUrl =
+                        first.mediaType === 'image' && first.imageData
+                          ? first.imageData
+                          : statusAuthorPhoto;
+                      const firstUnseenIdx = group.findIndex((s) => !viewedStatusIds.has(s.id));
+                      const hasUnseenStatus = firstUnseenIdx >= 0;
+                      return (
+                        <button
+                          key={uid}
+                          type="button"
+                          onClick={() =>
+                            setStatusViewer({
+                              statuses: group,
+                              initialIndex: hasUnseenStatus ? firstUnseenIdx : 0,
+                              authorOnline: showPres ? online : undefined,
+                            })
+                          }
+                          className="chat-row-item w-full min-h-[64px] px-2.5 py-2 rounded-xl border border-transparent hover:bg-slate-100/75 dark:hover:bg-[#141924]/70 flex items-center gap-3 text-left active:scale-[0.99] transition-transform duration-150"
+                        >
+                          <UserAvatar
+                            name={statusAuthorName}
+                            photoUrl={previewUrl}
+                            size="lg"
+                            isOnline={showPres ? online : undefined}
+                            hasStatus={hasUnseenStatus}
+                            ringColorClass="ring-white dark:ring-[#0f131c]"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {statusAuthorName}
+                              </span>
+                              <span className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 shrink-0">
+                                {formatTime(latest.createdAt)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 mt-0.5">
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                {latest.text ||
+                                  (latest.mediaType === 'image'
+                                    ? t(lang, 'statusPhotoTab')
+                                    : t(lang, 'activeStatuses'))}
+                              </p>
+                              {group.length > 1 && (
+                                <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-lime-500/15 text-lime-600 dark:text-lime-400 text-[11px] font-bold font-mono-tabular inline-flex items-center justify-center">
+                                  {group.length}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })() : filteredChats.length === 0 && !(searchQuery.trim() && Array.from(searchQuery.trim()).length >= 3) ? (
             <div className="py-10 px-4 text-center space-y-3">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
                 {t(lang, 'noChatsTitle')}
@@ -4587,14 +5064,25 @@ export default function App() {
                 const online = isPeerOnline(peer, nowTick, true);
                 const presenceText = formatPresenceLabel(peer, lang, nowTick, true);
                 const isSelected = activeChatId === chat.id && workspaceView === 'chat';
-                const hasUnread = unreadChatIds.has(chat.id);
+                const unreadCount = unreadCountByChatId[chat.id] ?? (unreadChatIds.has(chat.id) ? 1 : 0);
+                const hasUnread = unreadCount > 0;
                 const isPinned = pinnedOrderMap.has(chat.id);
+                const chatPeerUid = chat.participantIds.find((id) => id !== publicProfile.uid);
+                const peerHasStatus = Boolean(chatPeerUid && statusAuthorUids.has(chatPeerUid));
+                const isPeerBlocked = Boolean(chatPeerUid && privateInfo.blockedUids?.includes(chatPeerUid));
                 const chatTypers = activeTypersByChatId[chat.id] || [];
                 const isPeerTypingInList = chatTypers.length > 0;
+                const longPressPayload = {
+                  chat,
+                  peerUid: chatPeerUid,
+                  displayName: name,
+                  photoUrl: peer?.photoUrl,
+                  subtitle: presenceText,
+                };
                 return (
                   <div
                     key={chat.id}
-                    className={`group relative w-full min-h-[64px] px-2 py-1.5 rounded-xl flex items-center gap-1.5 transition-colors border ${
+                    className={`group relative w-full min-h-[64px] px-2 py-1.5 rounded-xl flex items-center gap-1.5 border chat-row-item ${
                       isSelected
                         ? 'bg-[var(--looply-accent-soft)] border-[var(--looply-accent-border)]'
                         : isPeerTypingInList
@@ -4606,15 +5094,36 @@ export default function App() {
                   >
                     <button
                       type="button"
-                      onClick={() => openChat(chat.id)}
-                      className="flex-1 min-w-0 px-1 py-1 rounded-lg text-left flex items-center gap-3 active:scale-[0.99] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)]"
+                      onPointerDown={(e) => startChatRowLongPress(e, longPressPayload)}
+                      onPointerMove={moveChatRowLongPress}
+                      onPointerUp={endChatRowLongPress}
+                      onPointerLeave={cancelChatRowLongPress}
+                      onPointerCancel={endChatRowLongPress}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelChatRowLongPress();
+                        if (!chatRowLongPressFiredRef.current) {
+                          openChatLongPressActions(longPressPayload);
+                        }
+                      }}
+                      onClick={(e) => {
+                        if (chatRowLongPressFiredRef.current) {
+                          chatRowLongPressFiredRef.current = false;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          return;
+                        }
+                        openChat(chat.id);
+                      }}
+                      className="long-press-target flex-1 min-w-0 px-1 py-1 rounded-lg text-left flex items-center gap-3 active:scale-[0.99] transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)]"
                     >
                       <UserAvatar
                         name={name}
                         photoUrl={peer?.photoUrl}
                         size="lg"
                         isOnline={showPres ? online : undefined}
-                        hasUnread={hasUnread}
+                        hasStatus={peerHasStatus}
                         presenceTitle={presenceText}
                         ringColorClass="ring-white dark:ring-[#0f131c]"
                       />
@@ -4630,71 +5139,73 @@ export default function App() {
                             {name}
                           </span>
                           <div className="flex items-center gap-1.5 shrink-0">
+                            {isPinned && (
+                              <Pin
+                                className="w-3 h-3 text-[var(--looply-accent-text)] rotate-45 fill-current"
+                                aria-label={t(lang, 'pinnedBadge')}
+                              />
+                            )}
+                            {isPeerBlocked && (
+                              <Ban
+                                className="w-3 h-3 text-rose-500"
+                                aria-label={t(lang, 'blockUserBtn')}
+                              />
+                            )}
                             {mutedChatIds.includes(chat.id) && (
                               <BellOff className="w-3.5 h-3.5 text-slate-400" aria-label={t(lang, 'mutedBadge')} />
                             )}
-                            {hasUnread && (
-                              <span
-                                className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"
-                                aria-label="New unread message"
-                              />
-                            )}
-                            <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono-tabular">
+                            <span
+                              className={`text-[11px] font-mono-tabular ${
+                                hasUnread
+                                  ? 'font-semibold text-[var(--looply-accent-text)]'
+                                  : 'text-slate-400 dark:text-slate-500'
+                              }`}
+                            >
                               {formatTime(chat.lastMessageAt)}
                             </span>
                           </div>
                         </div>
-                        <div
-                          className={`flex items-center gap-1.5 text-xs truncate mt-0.5 ${
-                            hasUnread
-                              ? 'text-slate-800 dark:text-slate-200 font-medium'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          <span
-                            className={`shrink-0 font-medium ${
-                              online ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-500'
+                        <div className="flex items-center justify-between gap-2 mt-0.5">
+                          <div
+                            className={`flex items-center gap-1.5 text-xs truncate min-w-0 flex-1 ${
+                              hasUnread
+                                ? 'text-slate-800 dark:text-slate-200 font-medium'
+                                : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            {presenceText}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">
-                            {isPeerTypingInList ? (
-                              <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
-                                <span className="inline-flex items-center gap-[2px]" aria-hidden="true">
-                                  <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:0ms]" />
-                                  <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:140ms]" />
-                                  <span className="w-1 h-1 rounded-full bg-emerald-500 animate-bounce [animation-delay:280ms]" />
+                            <span
+                              className={`shrink-0 font-medium ${
+                                online ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-500'
+                              }`}
+                            >
+                              {presenceText}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">
+                              {isPeerTypingInList ? (
+                                <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  <span className="inline-flex items-center gap-[2px]" aria-hidden="true">
+                                    <span className="w-1 h-1 rounded-full bg-emerald-500 looply-dot-wave-item" style={{ animationDelay: '0ms' }} />
+                                    <span className="w-1 h-1 rounded-full bg-emerald-500 looply-dot-wave-item" style={{ animationDelay: '130ms' }} />
+                                    <span className="w-1 h-1 rounded-full bg-emerald-500 looply-dot-wave-item" style={{ animationDelay: '260ms' }} />
+                                  </span>
+                                  <span className="truncate">{t(lang, 'typingIndicator')}</span>
                                 </span>
-                                <span className="truncate">{t(lang, 'typingIndicator')}</span>
-                              </span>
-                            ) : (
-                              chat.lastMessageText
-                            )}
-                          </span>
+                              ) : (
+                                chat.lastMessageText
+                              )}
+                            </span>
+                          </div>
+                          {unreadCount > 0 && (
+                            <span
+                              aria-label={`${unreadCount} unread messages`}
+                              className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] text-[11px] font-bold font-mono-tabular leading-none inline-flex items-center justify-center shadow-xs"
+                            >
+                              {unreadCount > 99 ? '99+' : unreadCount}
+                            </span>
+                          )}
                         </div>
                       </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleTogglePinChat(chat.id);
-                      }}
-                      aria-label={isPinned ? t(lang, 'unpinChat') : t(lang, 'pinChat')}
-                      aria-pressed={isPinned}
-                      title={isPinned ? t(lang, 'unpinChat') : t(lang, 'pinChat')}
-                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg shrink-0 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)] ${
-                        isPinned
-                          ? 'text-[var(--looply-accent-text)] bg-[var(--looply-accent-soft)] hover:opacity-90 opacity-100'
-                          : 'text-slate-400 hover:text-[var(--looply-accent-text)] hover:bg-slate-200/70 dark:hover:bg-[#181e2c] opacity-75 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
-                      }`}
-                    >
-                      <Pin
-                        className={`w-3.5 h-3.5 transition-transform ${isPinned ? 'rotate-45 fill-current' : ''}`}
-                      />
                     </button>
                   </div>
                 );
@@ -4713,15 +5224,12 @@ export default function App() {
                     <div className="px-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       <span>{t(lang, 'peopleOnLoopLy')}</span>
                       {sidebarSearchingPeople && (
-                        <Loader2 className="w-3 h-3 animate-spin text-[var(--looply-accent-text)]" />
+                        <LoopLyDotsWave size="sm" className="text-[var(--looply-accent-text)]" />
                       )}
                     </div>
 
                     {discoverable.length === 0 && sidebarSearchingPeople ? (
-                      <div className="py-4 px-2 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--looply-accent-text)]" />
-                        <span>{t(lang, 'searchingPeople')}</span>
-                      </div>
+                      <RadarSearchLoader label={t(lang, 'searchingPeople')} compact />
                     ) : discoverable.length === 0 && !sidebarSearchingPeople ? (
                       filteredChats.length === 0 ? (
                         <div className="py-5 px-3 text-center space-y-2.5">
@@ -4753,6 +5261,16 @@ export default function App() {
                         const online =
                           canSeePres && person.onlineStatus === 'online';
                         const isBusy = startingSearchUid === person.uid;
+                        const personLongPressPayload = {
+                          chat: existingDm,
+                          peerUid: person.uid,
+                          displayName: person.displayName,
+                          photoUrl: person.photoUrl,
+                          subtitle:
+                            (person.showGmail !== false && person.maskedEmail) ||
+                            person.bio ||
+                            t(lang, 'noBioYet'),
+                        };
                         return (
                           <div
                             key={`search-user-${person.uid}`}
@@ -4760,14 +5278,36 @@ export default function App() {
                           >
                             <button
                               type="button"
-                              onClick={() => setPreviewedUser(person)}
-                              className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)]"
+                              onPointerDown={(e) => startChatRowLongPress(e, personLongPressPayload)}
+                              onPointerMove={moveChatRowLongPress}
+                              onPointerUp={endChatRowLongPress}
+                              onPointerLeave={cancelChatRowLongPress}
+                              onPointerCancel={endChatRowLongPress}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                cancelChatRowLongPress();
+                                if (!chatRowLongPressFiredRef.current) {
+                                  openChatLongPressActions(personLongPressPayload);
+                                }
+                              }}
+                              onClick={(e) => {
+                                if (chatRowLongPressFiredRef.current) {
+                                  chatRowLongPressFiredRef.current = false;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  return;
+                                }
+                                setPreviewedUser(person);
+                              }}
+                              className="long-press-target flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--looply-accent)]"
                             >
                               <UserAvatar
                                 name={person.displayName}
                                 photoUrl={person.photoUrl}
                                 size="md"
                                 isOnline={canSeePres ? online : undefined}
+                                hasStatus={statusAuthorUids.has(person.uid)}
                                 ringColorClass="ring-white dark:ring-[#141924]"
                               />
                               <div className="flex-1 min-w-0">
@@ -4793,7 +5333,7 @@ export default function App() {
                               className="min-h-[34px] px-2.5 rounded-lg bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-[11px] font-semibold flex items-center gap-1 shrink-0 transition-colors"
                             >
                               {isBusy ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <LoopLyDotsWave size="sm" />
                               ) : (
                                 <MessageSquare className="w-3 h-3" />
                               )}
@@ -4811,7 +5351,7 @@ export default function App() {
         </div>
 
         {/* Bottom Profile Bar (Desktop) & Good Conversations Footer */}
-        <div className="hidden md:flex flex-col border-t border-slate-200/80 dark:border-white/[0.08] shrink-0">
+        <div className="hidden md:flex flex-col surface-elevated-bar shrink-0">
           <div className="px-3 py-2 flex items-center justify-between gap-2">
             <button
               type="button"
@@ -4819,7 +5359,7 @@ export default function App() {
                 setProfileModalTab('profile');
                 setProfileModalOpen(true);
               }}
-              className="flex-1 min-w-0 flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181e2c] text-left transition-colors"
+              className="flex-1 min-w-0 flex items-center gap-2.5 p-1.5 rounded-xl border border-transparent hover:border-slate-200/80 dark:hover:border-white/[0.08] hover:bg-slate-100/90 dark:hover:bg-[#181e2c] text-left transition-colors"
             >
               <UserAvatar
                 name={publicProfile.displayName}
@@ -4851,7 +5391,7 @@ export default function App() {
               rel="noopener noreferrer"
               title={t(lang, 'openSecondAccountTabBtn')}
               aria-label={t(lang, 'openSecondAccountTabBtn')}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-[var(--looply-accent-text)] shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl settings-btn-secondary text-slate-600 dark:text-slate-300 hover:text-[var(--looply-accent-text)] shrink-0"
             >
               <UserPlus className="w-4 h-4" />
             </a>
@@ -4862,7 +5402,7 @@ export default function App() {
                 setProfileModalOpen(true);
               }}
               aria-label="Settings"
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c] hover:text-slate-900 dark:hover:text-slate-100 shrink-0 transition-colors"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl settings-btn-secondary text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 shrink-0 active:scale-90 active:-rotate-12"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -5032,6 +5572,7 @@ export default function App() {
                         photoUrl={activePeer?.photoUrl}
                         size="md"
                         isOnline={canSeeActivePres ? activePeerOnline : undefined}
+                        hasStatus={Boolean(activePeer?.uid && statusAuthorUids.has(activePeer.uid))}
                         presenceTitle={activePresenceText}
                         ringColorClass="ring-white dark:ring-[#0f131c]"
                       />
@@ -5062,11 +5603,10 @@ export default function App() {
                             </span>
                             <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
                               {[0, 1, 2].map((d) => (
-                                <motion.span
+                                <span
                                   key={d}
-                                  animate={{ y: [0, -2.5, 0] }}
-                                  transition={{ duration: 0.7, repeat: Infinity, delay: d * 0.14 }}
-                                  className="w-1 h-1 rounded-full bg-[var(--looply-accent-text)]"
+                                  className="w-1 h-1 rounded-full bg-[var(--looply-accent-text)] looply-dot-wave-item"
+                                  style={{ animationDelay: `${d * 130}ms` }}
                                 />
                               ))}
                             </span>
@@ -5275,6 +5815,19 @@ export default function App() {
               );
             })()}
 
+            {!isOnline && (
+              <div className="md:hidden shrink-0">
+                <OfflineIndicator
+                  lang={lang}
+                  onOpenOfflineMode={() => {
+                    setActiveChatId(null);
+                    setBtInitialMode('wifi');
+                    setWorkspaceView('bluetooth');
+                  }}
+                />
+              </div>
+            )}
+
             {notifPermission === 'default' && !notifBannerDismissed && !isNativeApkRuntime() && (
               <div className="md:hidden mx-2.5 mt-2 px-3 py-2 rounded-xl bg-[var(--looply-accent-soft)] border border-[var(--looply-accent-border)] flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
@@ -5364,7 +5917,7 @@ export default function App() {
               <div
                 ref={setFeedScrollNode}
                 onScroll={handleFeedScroll}
-                className="relative z-[1] flex-1 overflow-y-auto px-2.5 sm:px-5 pt-3 pb-1.5 space-y-2.5"
+                className="relative z-[1] flex-1 chat-feed-scroll px-2.5 sm:px-5 pt-3 pb-1.5 space-y-2.5"
               >
                 {(() => {
                   const qChat = inChatSearchQuery.trim().toLowerCase();
@@ -5414,7 +5967,7 @@ export default function App() {
                       currentUid={publicProfile.uid}
                       text={msg.text}
                       senderName={msg.senderName}
-                      timestampText={formatTime(msg.createdAt, msg.optimistic)}
+                      timestampText={formatTime(msg.createdAt, msg.optimistic || !msg.createdAt)}
                       isMe={msg.senderId === publicProfile.uid}
                       replyToText={msg.replyToText}
                       attachmentType={msg.attachmentType}
@@ -5425,6 +5978,7 @@ export default function App() {
                       deliveredAt={msg.deliveredAt}
                       readAt={msg.readAt}
                       optimistic={msg.optimistic}
+                      pendingSync={!msg.createdAt}
                       justSent={justSentIds.has(msg.id)}
                       justArrived={justArrivedIds.has(msg.id)}
                       reactions={reactionsByMessage.get(msg.id) || []}
@@ -5500,18 +6054,10 @@ export default function App() {
                         </span>
                         <span className="flex items-center gap-1" aria-label="typing">
                           {[0, 1, 2].map((dot) => (
-                            <motion.span
+                            <span
                               key={dot}
-                              animate={{
-                                y: [0, -4, 0],
-                                opacity: [0.45, 1, 0.45],
-                              }}
-                              transition={{
-                                duration: 0.85,
-                                repeat: Infinity,
-                                delay: dot * 0.14,
-                              }}
-                              className="w-1.5 h-1.5 rounded-full bg-[var(--looply-accent-text)]"
+                              className="w-1.5 h-1.5 rounded-full bg-[var(--looply-accent-text)] looply-dot-wave-item"
+                              style={{ animationDelay: `${dot * 130}ms` }}
                             />
                           ))}
                         </span>
@@ -5591,26 +6137,15 @@ export default function App() {
                   className="px-4 sm:px-6 py-2.5 bg-slate-50/90 dark:bg-[#0f131c] border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3"
                 >
                   {uploadProgress !== null ? (
-                    <div className="flex-1 flex items-center gap-3">
-                      <div className="w-4 h-4 border-2 border-[var(--looply-accent)] border-t-transparent rounded-full animate-spin shrink-0" />
-                      <div className="flex-1 space-y-1">
-                        <div className="flex justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
-                          <span>{t(lang, 'uploadingFile')}</span>
-                          <span className="font-mono-tabular">{uploadProgress}%</span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-[#141924] overflow-hidden">
-                          <div
-                            className="h-full bg-[var(--looply-accent)] transition-all duration-200"
-                            style={{ width: `${uploadProgress}%` }}
-                          />
-                        </div>
-                      </div>
-                    </div>
+                    <MediaUploadWaveBar
+                      label={t(lang, 'uploadingFile')}
+                      progress={uploadProgress}
+                    />
                   ) : preparingAttachment ? (
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <div className="w-4 h-4 border-2 border-[var(--looply-accent)] border-t-transparent rounded-full animate-spin" />
-                      <span>Preparing upload...</span>
-                    </div>
+                    <MediaUploadWaveBar
+                      label={lang === 'bn' ? 'ফাইল প্রস্তুত হচ্ছে...' : 'Preparing upload...'}
+                      progress={null}
+                    />
                   ) : pendingAttachment ? (
                     <>
                       <div className="flex items-center gap-3 min-w-0">
@@ -5690,7 +6225,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Hidden File Inputs (supports images, videos, and any file up to 10 MB) */}
+            {/* Hidden File Inputs (supports images, videos, and any file up to 100 MB) */}
             <input
               ref={imageInputRef}
               type="file"
@@ -6234,6 +6769,7 @@ export default function App() {
                       photoUrl={activePeer.photoUrl}
                       size="xl"
                       isOnline={canSeePres ? peerOnline : undefined}
+                      hasStatus={statusAuthorUids.has(activePeer.uid)}
                       ringColorClass="ring-white dark:ring-[#0f131c]"
                     />
                     <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#141924] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-100 shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
@@ -6246,6 +6782,7 @@ export default function App() {
                     photoUrl={activePeer?.photoUrl}
                     size="xl"
                     isOnline={canSeePres ? peerOnline : undefined}
+                    hasStatus={Boolean(activePeer?.uid && statusAuthorUids.has(activePeer.uid))}
                     ringColorClass="ring-white dark:ring-[#0f131c]"
                   />
                 )}
@@ -6547,6 +7084,7 @@ export default function App() {
                             photoUrl={previewedUser.photoUrl}
                             size="xl"
                             isOnline={canSeePres ? isOnline : undefined}
+                            hasStatus={statusAuthorUids.has(previewedUser.uid)}
                             ringColorClass="ring-white dark:ring-[#0f131c]"
                           />
                           <span className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-full bg-white/95 dark:bg-[#141924] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-100 shadow-md flex items-center justify-center group-hover:scale-110 transition-transform">
@@ -6559,6 +7097,7 @@ export default function App() {
                           photoUrl={previewedUser.photoUrl}
                           size="xl"
                           isOnline={canSeePres ? isOnline : undefined}
+                          hasStatus={statusAuthorUids.has(previewedUser.uid)}
                           ringColorClass="ring-white dark:ring-[#0f131c]"
                         />
                       )}
@@ -6601,7 +7140,7 @@ export default function App() {
                         className="w-full min-h-[44px] px-4 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-50 text-[var(--looply-accent-fg)] text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
                       >
                         {isBusy ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <LoopLyDotsWave size="sm" />
                         ) : (
                           <MessageSquare className="w-4 h-4" />
                         )}
@@ -6618,95 +7157,87 @@ export default function App() {
 
       <AnimatePresence>
         {profileModalOpen && (
-          <motion.div
-            key="profile-modal-wrap"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            className="fixed inset-0 z-50"
-          >
-            <ProfileModal
-              isOpen={profileModalOpen}
-              initialTab={profileModalTab}
-              lang={lang}
-              themeMode={themeMode}
-              accentTheme={accentTheme}
-              chatWallpaper={chatWallpaper}
-              soundOn={soundOn}
-              notifPermission={notifPermission}
-              pushRegistered={pushRegistered}
-              isAppInstalled={isAppInstalled}
-              enterToSend={enterToSend}
-              publicProfile={publicProfile}
-              privateInfo={privateInfo}
-              peerProfiles={peerProfiles}
-              callHistory={callHistory}
-              onClose={() => setProfileModalOpen(false)}
-              onOpenChatFromCall={(chatId) => {
-                setProfileModalOpen(false);
-                openChat(chatId);
-              }}
-              onStartCallFromHistory={(chatId, mode) => {
-                const targetChat = chats.find((c) => c.id === chatId);
-                if (targetChat) {
-                  setProfileModalOpen(false);
-                  handleStartCall(targetChat, mode);
-                }
-              }}
-              onUpdated={(updates) => {
-                setPublicProfile((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        displayName: updates.displayName,
-                        bio: updates.bio,
-                        photoUrl: updates.photoUrl,
-                        showGmail: updates.showGmail,
-                        onlineVisibility: updates.onlineVisibility,
-                        showOnlineStatus: updates.showOnlineStatus,
-                        searchable: updates.searchable,
-                      }
-                    : prev
-                );
-                setPrivateInfo((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        language: updates.language,
-                        readReceiptsEnabled: updates.readReceiptsEnabled,
-                      }
-                    : prev
-                );
-                setLang(updates.language);
-              }}
-              onChangeTheme={(mode) => handleSelectThemeMode(mode)}
-              onChangeAccentTheme={handleChangeAccentTheme}
-              onChangeChatWallpaper={handleChangeChatWallpaper}
-              onChangeLanguage={(nextLang) => setLang(nextLang)}
-              onToggleSound={toggleSound}
-              onRequestBgNotifications={() => void handleRequestBgNotifications()}
-              onRepairPushSync={() => handleRepairPushSync()}
-              onTestClosedAppPush={() => handleTestAlert()}
-              onToggleEnterToSend={toggleEnterToSend}
-              onUnblockUser={(uid) => handleToggleBlockUid(uid, false)}
-              onOpenLegalModal={(tab) => setLegalModalState({ open: true, tab })}
-              onOpenInviteModal={() => {
-                setConnectModalTab('invite');
-                setConnectModalOpen(true);
-              }}
-              onPreviewPhoto={(url, name) => setLightboxImage({ url, name, isAvatar: true })}
-              onExportData={handleExportMyData}
-              onLockAppNow={() => setAppLocked(true)}
-              onAppLockChanged={() => setAppLockVersion((v) => v + 1)}
-              isTabIsolated={tabIsolatedAuth}
-              firebaseUser={firebaseUser}
-              pendingAppUpdate={pendingAppUpdate}
-              onSwitchAccount={() => void handleSwitchAccount()}
-              onSignOut={handleSignOut}
-              onDeleteAccount={handleDeleteAccount}
-            />
-          </motion.div>
+          <ProfileModal
+            key="profile-settings-modal"
+            isOpen={profileModalOpen}
+            initialTab={profileModalTab}
+          lang={lang}
+          themeMode={themeMode}
+          accentTheme={accentTheme}
+          chatWallpaper={chatWallpaper}
+          soundOn={soundOn}
+          notifPermission={notifPermission}
+          pushRegistered={pushRegistered}
+          isAppInstalled={isAppInstalled}
+          enterToSend={enterToSend}
+          publicProfile={publicProfile}
+          privateInfo={privateInfo}
+          peerProfiles={peerProfiles}
+          callHistory={callHistory}
+          onClose={() => setProfileModalOpen(false)}
+          onOpenChatFromCall={(chatId) => {
+            setProfileModalOpen(false);
+            openChat(chatId);
+          }}
+          onStartCallFromHistory={(chatId, mode) => {
+            const targetChat = chats.find((c) => c.id === chatId);
+            if (targetChat) {
+              setProfileModalOpen(false);
+              handleStartCall(targetChat, mode);
+            }
+          }}
+          onUpdated={(updates) => {
+            setPublicProfile((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    displayName: updates.displayName,
+                    bio: updates.bio,
+                    photoUrl: updates.photoUrl,
+                    showGmail: updates.showGmail,
+                    onlineVisibility: updates.onlineVisibility,
+                    showOnlineStatus: updates.showOnlineStatus,
+                    searchable: updates.searchable,
+                  }
+                : prev
+            );
+            setPrivateInfo((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    language: updates.language,
+                    readReceiptsEnabled: updates.readReceiptsEnabled,
+                  }
+                : prev
+            );
+            setLang(updates.language);
+          }}
+          onChangeTheme={(mode) => handleSelectThemeMode(mode)}
+          onChangeAccentTheme={handleChangeAccentTheme}
+          onChangeChatWallpaper={handleChangeChatWallpaper}
+          onChangeLanguage={(nextLang) => setLang(nextLang)}
+          onToggleSound={toggleSound}
+          onRequestBgNotifications={() => void handleRequestBgNotifications()}
+          onRepairPushSync={() => handleRepairPushSync()}
+          onTestClosedAppPush={() => handleTestAlert()}
+          onToggleEnterToSend={toggleEnterToSend}
+          onUnblockUser={(uid) => handleToggleBlockUid(uid, false)}
+          onOpenLegalModal={(tab) => setLegalModalState({ open: true, tab })}
+          onOpenInviteModal={() => {
+            setConnectModalTab('invite');
+            setConnectModalOpen(true);
+          }}
+          onPreviewPhoto={(url, name) => setLightboxImage({ url, name, isAvatar: true })}
+          onExportData={handleExportMyData}
+          onLockAppNow={() => setAppLocked(true)}
+          onAppLockChanged={() => setAppLockVersion((v) => v + 1)}
+          isTabIsolated={tabIsolatedAuth}
+          firebaseUser={firebaseUser}
+          pendingAppUpdate={pendingAppUpdate}
+            onSwitchAccount={() => void handleSwitchAccount()}
+            onSignOut={handleSignOut}
+            onDeleteAccount={handleDeleteAccount}
+          />
         )}
       </AnimatePresence>
 
@@ -6899,6 +7430,7 @@ export default function App() {
               statuses={statusViewer.statuses}
               initialIndex={statusViewer.initialIndex}
               authorOnline={statusViewer.authorOnline}
+              onStatusViewed={markStatusViewed}
               onClose={() => setStatusViewer(null)}
             />
           </motion.div>
@@ -7336,7 +7868,7 @@ export default function App() {
                   className="flex-1 min-h-[42px] px-4 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 text-[var(--looply-accent-fg)] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                 >
                   {offlineEmailPrompt.sending ? (
-                    <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                    <LoopLyDotsWave size="sm" />
                   ) : (
                     <Send className="w-3.5 h-3.5" />
                   )}
@@ -7402,6 +7934,187 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Long-Press Profile / Chat Quick Actions Sheet (Pin, Delete, Block) */}
+      <AnimatePresence>
+        {chatLongPressMenu && (() => {
+          const targetChat = chatLongPressMenu.chat;
+          const targetPeerUid = chatLongPressMenu.peerUid;
+          const isTargetPinned = targetChat ? pinnedOrderMap.has(targetChat.id) : false;
+          const isTargetBlocked = Boolean(
+            targetPeerUid && privateInfo.blockedUids?.includes(targetPeerUid)
+          );
+          return (
+            <motion.div
+              key="chat-long-press-menu"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.14 }}
+              onClick={() => !chatLongPressMenu.busy && setChatLongPressMenu(null)}
+              className="fixed inset-0 z-[72] bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+            >
+              <motion.div
+                initial={{ opacity: 0, y: 20, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 16, scale: 0.96 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-sm glass-panel border border-slate-200/80 dark:border-white/[0.08] rounded-t-3xl sm:rounded-3xl p-4 pt-3 sm:p-5 shadow-2xl space-y-3 mobile-sheet-safe"
+              >
+                <div className="sm:hidden flex justify-center pb-0.5">
+                  <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-white/20" />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pb-2 border-b border-slate-200/75 dark:border-white/[0.08]">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <UserAvatar
+                      name={chatLongPressMenu.displayName}
+                      photoUrl={chatLongPressMenu.photoUrl}
+                      size="md"
+                      ringColorClass="ring-white dark:ring-[#141924]"
+                    />
+                    <div className="min-w-0">
+                      <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {chatLongPressMenu.displayName}
+                      </h3>
+                      {chatLongPressMenu.subtitle && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {chatLongPressMenu.subtitle}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={chatLongPressMenu.busy}
+                    onClick={() => setChatLongPressMenu(null)}
+                    aria-label={t(lang, 'cancel')}
+                    className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181e2c]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {targetChat && (
+                    <button
+                      type="button"
+                      disabled={chatLongPressMenu.busy}
+                      onClick={() => {
+                        handleTogglePinChat(targetChat.id);
+                        setChatLongPressMenu(null);
+                      }}
+                      className="w-full min-h-[46px] px-3.5 rounded-2xl bg-slate-50/90 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] border border-slate-200/75 dark:border-white/[0.08] flex items-center gap-3 text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors"
+                    >
+                      <span
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          isTargetPinned
+                            ? 'bg-[var(--looply-accent-soft)] text-[var(--looply-accent-text)]'
+                            : 'bg-slate-200/70 dark:bg-white/[0.08] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <Pin className={`w-4 h-4 ${isTargetPinned ? 'rotate-45 fill-current' : ''}`} />
+                      </span>
+                      <span className="truncate">
+                        {isTargetPinned ? t(lang, 'unpinChat') : t(lang, 'pinChat')}
+                      </span>
+                    </button>
+                  )}
+
+                  {targetPeerUid && (
+                    <button
+                      type="button"
+                      disabled={chatLongPressMenu.busy}
+                      onClick={async () => {
+                        setChatLongPressMenu((prev) => (prev ? { ...prev, busy: true } : prev));
+                        try {
+                          await handleToggleBlockUid(targetPeerUid);
+                        } finally {
+                          setChatLongPressMenu(null);
+                        }
+                      }}
+                      className={`w-full min-h-[46px] px-3.5 rounded-2xl border flex items-center gap-3 text-sm font-semibold transition-colors ${
+                        isTargetBlocked
+                          ? 'bg-amber-50/90 dark:bg-amber-950/30 hover:bg-amber-100/80 dark:hover:bg-amber-950/45 border-amber-200/80 dark:border-amber-800/40 text-amber-800 dark:text-amber-300'
+                          : 'bg-slate-50/90 dark:bg-[#141924] hover:bg-slate-100 dark:hover:bg-[#181e2c] border-slate-200/75 dark:border-white/[0.08] text-slate-800 dark:text-slate-100'
+                      }`}
+                    >
+                      <span
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          isTargetBlocked
+                            ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+                            : 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        <Ban className="w-4 h-4" />
+                      </span>
+                      <span className="truncate">
+                        {isTargetBlocked ? t(lang, 'unblockUserBtn') : t(lang, 'blockUserBtn')}
+                      </span>
+                    </button>
+                  )}
+
+                  {targetChat && (
+                    <button
+                      type="button"
+                      disabled={chatLongPressMenu.busy}
+                      onClick={async () => {
+                        if (!chatLongPressMenu.confirmDelete) {
+                          setChatLongPressMenu((prev) =>
+                            prev ? { ...prev, confirmDelete: true } : prev
+                          );
+                          return;
+                        }
+                        setChatLongPressMenu((prev) => (prev ? { ...prev, busy: true } : prev));
+                        try {
+                          await handleDeleteChat(targetChat);
+                          setChatLongPressMenu(null);
+                        } catch {
+                          setChatLongPressMenu((prev) =>
+                            prev ? { ...prev, busy: false, confirmDelete: false } : prev
+                          );
+                        }
+                      }}
+                      className={`w-full min-h-[46px] px-3.5 rounded-2xl border flex items-center gap-3 text-sm font-semibold transition-colors ${
+                        chatLongPressMenu.confirmDelete
+                          ? 'bg-rose-600 hover:bg-rose-700 border-rose-600 text-white'
+                          : 'bg-rose-50/85 dark:bg-rose-950/25 hover:bg-rose-100/80 dark:hover:bg-rose-950/40 border-rose-200/80 dark:border-rose-900/40 text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      <span
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          chatLongPressMenu.confirmDelete
+                            ? 'bg-white/20 text-white'
+                            : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </span>
+                      <span className="truncate">
+                        {chatLongPressMenu.busy
+                          ? t(lang, 'deletingChat')
+                          : chatLongPressMenu.confirmDelete
+                          ? t(lang, 'confirmDeleteChat')
+                          : t(lang, 'deleteChat')}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={chatLongPressMenu.busy}
+                  onClick={() => setChatLongPressMenu(null)}
+                  className="w-full min-h-[42px] rounded-2xl border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#181e2c] transition-colors"
+                >
+                  {t(lang, 'cancel')}
+                </button>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
 
       {/* Mandatory 18+ Age Verification Blocking Gate (Post-Auth) */}
       {firebaseUser &&
@@ -7490,7 +8203,7 @@ export default function App() {
                   className="flex-1 min-h-[44px] px-4 rounded-2xl bg-[var(--looply-accent)] hover:bg-[var(--looply-accent-hover)] disabled:opacity-45 text-[var(--looply-accent-fg)] text-xs font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
                 >
                   {savingAge ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <LoopLyDotsWave size="sm" />
                   ) : (
                     <ShieldCheck className="w-4 h-4" />
                   )}
@@ -7584,14 +8297,19 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
-      <VersionSyncOverlay
-        open={versionSyncOpen}
-        lang={lang}
-        progress={versionSyncProgress}
-        onRetry={() => void startInAppVersionSync(false)}
-        onForceRefresh={() => void startInAppVersionSync(true)}
-        onClose={() => setVersionSyncOpen(false)}
-      />
+      <AnimatePresence>
+        {versionSyncOpen && (
+          <VersionSyncOverlay
+            key="version-sync-overlay"
+            open={versionSyncOpen}
+            lang={lang}
+            progress={versionSyncProgress}
+            onRetry={() => void startInAppVersionSync(false)}
+            onForceRefresh={() => void startInAppVersionSync(true)}
+            onClose={() => setVersionSyncOpen(false)}
+          />
+        )}
+      </AnimatePresence>
       <LegalPolicyModal
         isOpen={legalModalState.open}
         initialTab={legalModalState.tab}

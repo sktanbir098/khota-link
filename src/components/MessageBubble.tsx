@@ -60,6 +60,7 @@ interface Props {
   deliveredAt?: Timestamp | null;
   readAt?: Timestamp | null;
   optimistic?: boolean;
+  pendingSync?: boolean;
   justSent?: boolean;
   justArrived?: boolean;
   reactions: AggregatedReaction[];
@@ -135,6 +136,7 @@ const MessageBubbleInner: React.FC<Props> = ({
   deliveredAt = null,
   readAt = null,
   optimistic = false,
+  pendingSync = false,
   justSent = false,
   justArrived = false,
   reactions,
@@ -201,7 +203,8 @@ const MessageBubbleInner: React.FC<Props> = ({
       setResolvedUrl(attachmentData);
       return;
     }
-    if ((attachmentType === 'image' || isAudioAttachment || isVideoAttachment) && onResolveAttachment && !resolvedUrl) {
+    const shouldAutoLoadVideo = isVideoAttachment && attachmentSize <= 15 * 1024 * 1024;
+    if ((attachmentType === 'image' || isAudioAttachment || shouldAutoLoadVideo) && onResolveAttachment && !resolvedUrl) {
       let cancelled = false;
       if (attachmentType === 'image') setLoadingChunkedImage(true);
       if (isVideoAttachment) setLoadingChunkedVideo(true);
@@ -222,7 +225,7 @@ const MessageBubbleInner: React.FC<Props> = ({
         cancelled = true;
       };
     }
-  }, [id, attachmentData, attachmentType, isAudioAttachment, isVideoAttachment, onResolveAttachment, resolvedUrl]);
+  }, [id, attachmentData, attachmentType, attachmentSize, isAudioAttachment, isVideoAttachment, onResolveAttachment, resolvedUrl]);
 
   useEffect(() => {
     if (!pickerOpen) {
@@ -791,19 +794,61 @@ const MessageBubbleInner: React.FC<Props> = ({
                   <span>{t(lang, 'loadingVideoLabel')}</span>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleDownloadFile}
-                  disabled={downloadingFile}
-                  className={`w-full flex items-center gap-2.5 p-2.5 rounded-xl border text-xs font-medium touch-manipulation ${
+                <div
+                  className={`w-[min(74vw,300px)] sm:w-[300px] max-w-full rounded-xl border p-2.5 flex items-center gap-2.5 ${
                     isMe
                       ? 'bg-[var(--looply-bubble-subtle)] border-[var(--looply-bubble-subtle-border)] text-[var(--looply-bubble-fg)]'
                       : 'bg-slate-50 dark:bg-[#141924]/95 border-slate-200 dark:border-white/[0.08] text-slate-900 dark:text-slate-100'
                   }`}
                 >
-                  {downloadingFile ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                  <span className="truncate">{attachmentName || 'Download video'}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!onResolveAttachment || loadingChunkedVideo) return;
+                      setLoadingChunkedVideo(true);
+                      try {
+                        const url = await onResolveAttachment(id, attachmentData);
+                        if (url) setResolvedUrl(url);
+                      } finally {
+                        setLoadingChunkedVideo(false);
+                      }
+                    }}
+                    disabled={loadingChunkedVideo}
+                    aria-label="Play video"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-transform active:scale-95 touch-manipulation ${
+                      isMe
+                        ? 'bg-white/20 text-white hover:bg-white/30'
+                        : 'bg-[var(--looply-accent)] text-[var(--looply-accent-fg)] hover:opacity-95'
+                    }`}
+                  >
+                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                  </button>
+                  <div className="min-w-0 flex-1 text-left">
+                    <div className="text-xs font-semibold truncate">
+                      {attachmentName || 'Video'}
+                    </div>
+                    <div
+                      className={`text-[11px] font-mono-tabular ${
+                        isMe ? 'text-[var(--looply-bubble-muted)]' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {formatFileSize(attachmentSize)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadFile}
+                    disabled={downloadingFile}
+                    aria-label="Download video"
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors touch-manipulation ${
+                      isMe
+                        ? 'hover:bg-white/20 text-[var(--looply-bubble-fg)]'
+                        : 'hover:bg-slate-200 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {downloadingFile ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -951,14 +996,25 @@ const MessageBubbleInner: React.FC<Props> = ({
               {isMe ? timestampText : `${senderName} · ${timestampText}`}
             </span>
             {isMe && (() => {
+              const isQueuedOffline = !readAt && !deliveredAt && (optimistic || pendingSync);
+              if (isQueuedOffline) {
+                const queuedLabel = t(lang, 'msgQueuedOfflineLabel');
+                return (
+                  <span title={queuedLabel} className="inline-flex items-center shrink-0">
+                    <Clock
+                      className="w-3.5 h-3.5 text-[var(--looply-bubble-fg)] opacity-75 animate-pulse"
+                      strokeWidth={2.2}
+                      aria-label={queuedLabel}
+                    />
+                  </span>
+                );
+              }
               const deliveryState = readAt ? 'seen' : deliveredAt ? 'delivered' : 'sent';
               const planeColorClass =
                 deliveryState === 'seen'
                   ? 'text-emerald-300 fill-emerald-300/25'
                   : deliveryState === 'delivered'
                   ? 'text-amber-300 fill-amber-300/25'
-                  : optimistic
-                  ? 'text-[var(--looply-bubble-fg)] opacity-60 animate-pulse'
                   : 'text-[var(--looply-bubble-fg)] opacity-90';
               const statusLabel =
                 deliveryState === 'seen'

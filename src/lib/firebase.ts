@@ -23,6 +23,8 @@ import {
   persistentSingleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getPublicAppOrigin } from './shareLink';
+import { PUBLIC_CLOUD_RUN_ORIGIN } from './versionSync';
 import { getNativeOtaInfo } from './wifiLan';
 
 const TAB_ISOLATED_AUTH_KEY = 'kl_tab_isolated_auth';
@@ -497,8 +499,28 @@ export function getApiBaseUrl(): string {
   if (cleaned) return cleaned;
   if (typeof window !== 'undefined') {
     const ota = getNativeOtaInfo();
-    if (ota.isNativeApk && ota.syncUrl && /^https?:\/\//i.test(ota.syncUrl)) {
+    if (
+      ota.isNativeApk &&
+      ota.syncUrl &&
+      /^https?:\/\//i.test(ota.syncUrl) &&
+      !ota.syncUrl.includes('aistudio.google.com')
+    ) {
       return ota.syncUrl.replace(/\/+$/, '');
+    }
+    if (
+      ota.isNativeApk ||
+      window.location.protocol === 'file:' ||
+      (window.location.hostname === '127.0.0.1' && window.location.port !== '3000')
+    ) {
+      const pubOrigin = getPublicAppOrigin();
+      if (
+        /^https:\/\//i.test(pubOrigin) &&
+        !pubOrigin.includes('localhost') &&
+        !pubOrigin.includes('127.0.0.1')
+      ) {
+        return pubOrigin.replace(/\/+$/, '');
+      }
+      return PUBLIC_CLOUD_RUN_ORIGIN;
     }
   }
   return '';

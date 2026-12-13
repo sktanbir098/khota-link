@@ -21,13 +21,14 @@ import {
 } from 'firebase/messaging';
 import { app, db, getApiBaseUrl } from './firebase';
 import { LIMITS } from '../types/chat';
-import { registerServiceWorker } from './sound';
 import { getRunningAppVersion } from './versionSync';
 import { getLoopLyBridge, getNativeOtaInfo, isNativeApkRuntime } from './wifiLan';
 
 const FCM_DEVICE_ID_KEY = 'kl_push_device_id_v1';
 const FCM_LAST_TOKEN_KEY = 'kl_fcm_last_token_v1';
 const FCM_VAPID_CACHE_KEY = 'kl_fcm_vapid_key_v1';
+export const FCM_SW_URL = '/firebase-messaging-sw.js';
+export const FCM_SW_SCOPE = '/firebase-cloud-messaging-push-scope';
 
 let cachedMessaging: Messaging | null = null;
 let cachedSupportCheck: Promise<boolean> | null = null;
@@ -38,6 +39,7 @@ export interface FcmSyncResult {
   token: string;
   platform: string;
   reason?: 'unsupported' | 'permission-denied' | 'missing-vapid-key' | 'no-sw' | 'error';
+  detail?: string;
 }
 
 export interface FcmForegroundMessage {
@@ -52,6 +54,34 @@ export interface FcmForegroundMessage {
   isCall: boolean;
   callMode: 'audio' | 'video';
   timestamp: number;
+}
+
+export interface NotificationDiagnosticReport {
+  checkedAt: number;
+  platform: string;
+  fcmInitialized: boolean;
+  webPushVapidWorking: boolean;
+  fcmVapidKeyPresent: boolean;
+  fcmServerSenderConfigured: boolean;
+  permission: NotificationPermission | 'unsupported';
+  fcmTokenPresent: boolean;
+  fcmTokenPreview: string;
+  fcmTokenSavedInFirestore: boolean;
+  fcmSwAccessible: boolean;
+  fcmSwContentType: string;
+  swRegistrations: Array<{
+    scope: string;
+    scriptUrl: string;
+    active: boolean;
+    hasPushSubscription: boolean;
+  }>;
+  apiReachable: boolean;
+  apiReturningHtmlFallback: boolean;
+  androidApkRuntime: boolean;
+  androidNativeFcmBridgeAvailable: boolean;
+  foregroundReady: boolean;
+  backgroundReady: boolean;
+  warnings: string[];
 }
 
 function getOrCreateFcmDeviceId(): string {
@@ -96,6 +126,11 @@ function resolveFcmApiBase(): string {
   return '';
 }
 
+function isJsonResponse(res: Response): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('application/json') || ct.includes('+json');
+}
+
 export async function resolveFirebaseVapidKey(): Promise<string> {
   const buildEnvKey = (import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
   if (buildEnvKey.length >= 40) {
@@ -110,7 +145,7 @@ export async function resolveFirebaseVapidKey(): Promise<string> {
   try {
     const apiBase = resolveFcmApiBase();
     const res = await fetch(`${apiBase}/api/push/fcm-config`, { cache: 'no-store' });
-    if (res.ok) {
+    if (res.ok && isJsonResponse(res)) {
       const json = (await res.json()) as { configured?: boolean; vapidKey?: string };
       const serverKey = typeof json.vapidKey === 'string' ? json.vapidKey.trim() : '';
       if (json.configured && serverKey.length >= 40) {
@@ -121,9 +156,14 @@ export async function resolveFirebaseVapidKey(): Promise<string> {
         }
         return serverKey;
       }
+    } else if (res.ok) {
+      console.warn(
+        '[LoopLy FCM] /api/push/fcm-config returned non-JSON content-type:',
+        res.headers.get('content-type')
+      );
     }
-  } catch {
-    // Offline or server unavailable; fall back to cached key
+  } catch (err) {
+    console.warn('[LoopLy FCM] Could not reach /api/push/fcm-config:', err);
   }
 
   try {
@@ -144,6 +184,48 @@ async function getSupportedMessaging(): Promise<Messaging | null> {
     cachedMessaging = getMessaging(app);
   }
   return cachedMessaging;
+}
+
+/**
+ * Registers Firebase Cloud Messaging's dedicated Service Worker (`/firebase-messaging-sw.js`)
+ * on an isolated scope (`/firebase-cloud-messaging-push-scope`) so it NEVER collides with
+ * LoopLy's W3C Web Push / PWA Service Worker (`/sw.js`, scope `/`).
+ */
+export async function registerFcmServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || isNativeApkRuntime()) {
+    return null;
+  }
+  try {
+    const reg = await navigator.serviceWorker.register(FCM_SW_URL, {
+      scope: FCM_SW_SCOPE,
+      updateViaCache: 'none',
+    });
+
+    if (reg.active) return reg;
+
+    const candidate = reg.installing || reg.waiting;
+    if (!candidate) {
+      await reg.update().catch(() => {});
+      return reg.active ? reg : null;
+    }
+
+    await new Promise<void>((resolve) => {
+      const timeout = window.setTimeout(resolve, 5000);
+      const onState = () => {
+        if (candidate.state === 'activated' || candidate.state === 'redundant') {
+          window.clearTimeout(timeout);
+          candidate.removeEventListener('statechange', onState);
+          resolve();
+        }
+      };
+      candidate.addEventListener('statechange', onState);
+    });
+
+    return reg;
+  } catch (err) {
+    console.warn('[LoopLy FCM] Dedicated /firebase-messaging-sw.js registration failed:', err);
+    return null;
+  }
 }
 
 function sanitizeMutedIds(ids: string[]): string[] {
@@ -229,9 +311,25 @@ async function persistFcmTokenToFirestore(params: {
   }
 }
 
+function getInjectedNativeToken(): string {
+  const nativeBridge = getLoopLyBridge();
+  if (nativeBridge && typeof nativeBridge.getFcmToken === 'function') {
+    const val = (nativeBridge.getFcmToken() || '').trim();
+    if (val.length >= 20) return val;
+  }
+  if (typeof window !== 'undefined') {
+    const globalToken = (window as unknown as { __LOOPLY_NATIVE_FCM_TOKEN__?: string })
+      .__LOOPLY_NATIVE_FCM_TOKEN__;
+    if (typeof globalToken === 'string' && globalToken.trim().length >= 20) {
+      return globalToken.trim();
+    }
+  }
+  return '';
+}
+
 /**
  * Registers or refreshes this device's FCM token in Firestore `/users/{uid}/fcm_tokens/{tokenId}`.
- * Supports Web/PWA via Firebase Messaging + Service Worker and native Android via LoopLyAndroid bridge.
+ * Supports Web/PWA via isolated `/firebase-messaging-sw.js` and native Android via LoopLyAndroid bridge.
  */
 export async function syncFcmDeviceToken(params: {
   uid: string;
@@ -240,12 +338,11 @@ export async function syncFcmDeviceToken(params: {
   const platform = detectFcmPlatform();
   const mutedChatIds = params.mutedChatIds || [];
 
-  // 1. Native Android APK bridge path (if native FCM bridge is exposed)
-  const nativeBridge = getLoopLyBridge();
-  if (nativeBridge && typeof nativeBridge.getFcmToken === 'function') {
-    try {
-      const nativeToken = (nativeBridge.getFcmToken() || '').trim();
-      if (nativeToken.length >= 20) {
+  // 1. Native Android APK bridge path
+  if (isNativeApkRuntime()) {
+    const nativeToken = getInjectedNativeToken();
+    if (nativeToken.length >= 20) {
+      try {
         await persistFcmTokenToFirestore({
           uid: params.uid,
           token: nativeToken,
@@ -253,11 +350,31 @@ export async function syncFcmDeviceToken(params: {
           enabled: true,
           mutedChatIds,
         });
+        console.info('[LoopLy FCM] Native Android APK token synced to Firestore.');
         return { ok: true, configured: true, token: nativeToken, platform: 'android-apk' };
+      } catch (err) {
+        console.warn('[LoopLy FCM] Native APK token persist failed:', err);
+        return {
+          ok: false,
+          configured: true,
+          token: '',
+          platform: 'android-apk',
+          reason: 'error',
+          detail: (err as Error)?.message || 'Firestore write failed',
+        };
       }
-    } catch {
-      return { ok: false, configured: true, token: '', platform: 'android-apk', reason: 'error' };
     }
+    console.warn(
+      '[LoopLy FCM] Android APK runtime detected, but LoopLyAndroid.getFcmToken() returned empty. Native FirebaseMessaging bridge is required for closed-app APK push.'
+    );
+    return {
+      ok: false,
+      configured: false,
+      token: '',
+      platform: 'android-apk',
+      reason: 'unsupported',
+      detail: 'Native LoopLyAndroid.getFcmToken() bridge missing or empty',
+    };
   }
 
   // 2. Web / PWA path
@@ -270,6 +387,7 @@ export async function syncFcmDeviceToken(params: {
 
   const vapidKey = await resolveFirebaseVapidKey();
   if (!vapidKey) {
+    console.info('[LoopLy FCM] Web FCM VAPID key (VITE_FIREBASE_VAPID_KEY) not configured; relying on W3C Web Push.');
     return { ok: false, configured: false, token: '', platform, reason: 'missing-vapid-key' };
   }
 
@@ -279,22 +397,14 @@ export async function syncFcmDeviceToken(params: {
   }
 
   try {
-    let swReg = await registerServiceWorker();
-    if (!swReg?.active && 'serviceWorker' in navigator) {
-      swReg = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<ServiceWorkerRegistration | null>((resolve) =>
-          window.setTimeout(() => resolve(swReg), 4500)
-        ),
-      ]);
-    }
-    if (!swReg) {
+    const fcmSwReg = await registerFcmServiceWorker();
+    if (!fcmSwReg) {
       return { ok: false, configured: true, token: '', platform, reason: 'no-sw' };
     }
 
     const token = await getToken(messaging, {
       vapidKey,
-      serviceWorkerRegistration: swReg,
+      serviceWorkerRegistration: fcmSwReg,
     });
     if (!token || token.length < 20) {
       return { ok: false, configured: true, token: '', platform, reason: 'error' };
@@ -307,18 +417,22 @@ export async function syncFcmDeviceToken(params: {
       enabled: true,
       mutedChatIds,
     });
+    console.info('[LoopLy FCM] Isolated FCM token registered on scope', FCM_SW_SCOPE);
 
     return { ok: true, configured: true, token, platform };
   } catch (err) {
     console.warn('[LoopLy FCM] Token registration warning:', err);
-    return { ok: false, configured: true, token: '', platform, reason: 'error' };
+    return {
+      ok: false,
+      configured: true,
+      token: '',
+      platform,
+      reason: 'error',
+      detail: (err as Error)?.message || 'getToken failed',
+    };
   }
 }
 
-/**
- * Updates muted chat preferences on the device's FCM registration document so Cloud Functions
- * immediately honor muted chats without sending unwanted background notifications.
- */
 export async function syncFcmMutedChats(uid: string, mutedChatIds: string[]): Promise<void> {
   if (!uid || !LIMITS.ID_PATTERN.test(uid)) return;
   const deviceId = getOrCreateFcmDeviceId().slice(0, LIMITS.DEVICE_ID_MAX);
@@ -338,10 +452,6 @@ export async function syncFcmMutedChats(uid: string, mutedChatIds: string[]): Pr
   }
 }
 
-/**
- * Removes this device's FCM token from Firestore and revokes the client FCM registration
- * on sign-out so signed-out devices never receive another user's private messages.
- */
 export async function unregisterFcmDeviceToken(uid: string | null | undefined): Promise<void> {
   if (uid && LIMITS.ID_PATTERN.test(uid)) {
     const deviceId = getOrCreateFcmDeviceId().slice(0, LIMITS.DEVICE_ID_MAX);
@@ -418,4 +528,197 @@ export async function subscribeForegroundFcm(
   return onMessage(messaging, (payload) => {
     onForegroundMessage(parseForegroundFcmPayload(payload));
   });
+}
+
+export async function runNotificationDiagnostics(uid?: string): Promise<NotificationDiagnosticReport> {
+  const warnings: string[] = [];
+  const platform = detectFcmPlatform();
+  const androidApkRuntime = isNativeApkRuntime();
+  const nativeToken = androidApkRuntime ? getInjectedNativeToken() : '';
+  const permission: NotificationPermission | 'unsupported' =
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported';
+
+  const apiBase = resolveFcmApiBase();
+  let apiReachable = false;
+  let apiReturningHtmlFallback = false;
+  let webPushVapidWorking = false;
+  let fcmServerSenderConfigured = false;
+  let fcmVapidKeyPresent = (import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim().length >= 40;
+
+  try {
+    const [vapidRes, fcmCfgRes] = await Promise.all([
+      fetch(`${apiBase}/api/push/vapid-public-key`, { cache: 'no-store' }),
+      fetch(`${apiBase}/api/push/fcm-config`, { cache: 'no-store' }),
+    ]);
+    if (vapidRes.ok) {
+      if (isJsonResponse(vapidRes)) {
+        apiReachable = true;
+        const j = (await vapidRes.json()) as { configured?: boolean; publicKey?: string; missingEnv?: string[] };
+        webPushVapidWorking = Boolean(j.configured && j.publicKey);
+        if (!webPushVapidWorking) {
+          warnings.push(
+            `Server Web Push VAPID keys not configured${
+              Array.isArray(j.missingEnv) && j.missingEnv.length ? ` (missing ${j.missingEnv.join(', ')})` : ''
+            }.`
+          );
+        }
+      } else {
+        apiReturningHtmlFallback = true;
+        warnings.push('/api/push/* returned HTML instead of JSON — SPA fallback is intercepting API calls.');
+      }
+    } else {
+      warnings.push(`/api/push/vapid-public-key returned HTTP ${vapidRes.status}.`);
+    }
+
+    if (fcmCfgRes.ok && isJsonResponse(fcmCfgRes)) {
+      const j = (await fcmCfgRes.json()) as {
+        configured?: boolean;
+        vapidKey?: string;
+        fcmServerSenderConfigured?: boolean;
+      };
+      if (j.configured && j.vapidKey) fcmVapidKeyPresent = true;
+      fcmServerSenderConfigured = Boolean(j.fcmServerSenderConfigured);
+    }
+  } catch (err) {
+    warnings.push(`Push API unreachable: ${(err as Error)?.message || 'network error'}`);
+  }
+
+  let fcmSwAccessible = false;
+  let fcmSwContentType = '';
+  if (!androidApkRuntime && typeof window !== 'undefined') {
+    try {
+      const swRes = await fetch(FCM_SW_URL, { cache: 'no-store' });
+      fcmSwContentType = swRes.headers.get('content-type') || '';
+      const ctLower = fcmSwContentType.toLowerCase();
+      fcmSwAccessible = swRes.ok && (ctLower.includes('javascript') || ctLower.includes('ecmascript'));
+      if (!fcmSwAccessible) {
+        warnings.push(`/firebase-messaging-sw.js served unexpected HTTP ${swRes.status} (${fcmSwContentType || 'no type'}).`);
+      }
+    } catch {
+      warnings.push('Could not fetch /firebase-messaging-sw.js.');
+    }
+  }
+
+  const swRegistrations: NotificationDiagnosticReport['swRegistrations'] = [];
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !androidApkRuntime) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const r of regs) {
+        const sub = await r.pushManager?.getSubscription().catch(() => null);
+        swRegistrations.push({
+          scope: r.scope,
+          scriptUrl: r.active?.scriptURL || r.waiting?.scriptURL || r.installing?.scriptURL || '',
+          active: Boolean(r.active),
+          hasPushSubscription: Boolean(sub?.endpoint),
+        });
+      }
+    } catch {
+      warnings.push('Unable to inspect navigator.serviceWorker registrations.');
+    }
+  }
+
+  let fcmInitialized = false;
+  let fcmTokenPresent = Boolean(nativeToken);
+  let fcmTokenPreview = nativeToken ? `${nativeToken.slice(0, 10)}...${nativeToken.slice(-6)}` : '';
+
+  if (!androidApkRuntime) {
+    const messaging = await getSupportedMessaging();
+    fcmInitialized = Boolean(messaging);
+    try {
+      const cached = localStorage.getItem(FCM_LAST_TOKEN_KEY) || '';
+      if (cached && (!uid || cached.startsWith(`${uid}:`))) {
+        const rawTok = cached.includes(':') ? cached.split(':').slice(1).join(':') : cached;
+        if (rawTok.length >= 20) {
+          fcmTokenPresent = true;
+          fcmTokenPreview = `${rawTok.slice(0, 10)}...${rawTok.slice(-6)}`;
+        }
+      }
+    } catch {
+      // Ignore storage read error
+    }
+  } else {
+    fcmInitialized = Boolean(nativeToken);
+    if (!nativeToken) {
+      warnings.push('Android APK WebView does not expose a native Firebase FCM token via LoopLyAndroid.getFcmToken().');
+    }
+  }
+
+  let fcmTokenSavedInFirestore = false;
+  if (uid && LIMITS.ID_PATTERN.test(uid)) {
+    const deviceId = getOrCreateFcmDeviceId().slice(0, LIMITS.DEVICE_ID_MAX);
+    const tokenId = `${uid}_${deviceId}`.slice(0, LIMITS.ID_MAX);
+    try {
+      const snap = await getDoc(doc(db, 'users', uid, 'fcm_tokens', tokenId));
+      fcmTokenSavedInFirestore = snap.exists() && Boolean((snap.data()?.token || '').length >= 20);
+    } catch {
+      warnings.push('Could not verify Firestore users/{uid}/fcm_tokens document.');
+    }
+  }
+
+  if (permission !== 'granted' && !androidApkRuntime) {
+    warnings.push(`Notification permission is "${permission}".`);
+  }
+
+  const hasWebPushSub = swRegistrations.some((r) => r.active && r.hasPushSubscription);
+  const foregroundReady = true;
+  const backgroundReady = androidApkRuntime
+    ? Boolean(nativeToken && fcmServerSenderConfigured)
+    : Boolean(
+        apiReachable &&
+          permission === 'granted' &&
+          ((webPushVapidWorking && hasWebPushSub) ||
+            (fcmServerSenderConfigured && fcmTokenPresent && fcmTokenSavedInFirestore))
+      );
+
+  const report: NotificationDiagnosticReport = {
+    checkedAt: Date.now(),
+    platform,
+    fcmInitialized,
+    webPushVapidWorking,
+    fcmVapidKeyPresent,
+    fcmServerSenderConfigured,
+    permission,
+    fcmTokenPresent,
+    fcmTokenPreview,
+    fcmTokenSavedInFirestore,
+    fcmSwAccessible,
+    fcmSwContentType,
+    swRegistrations,
+    apiReachable,
+    apiReturningHtmlFallback,
+    androidApkRuntime,
+    androidNativeFcmBridgeAvailable: Boolean(nativeToken),
+    foregroundReady,
+    backgroundReady,
+    warnings,
+  };
+
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __LOOPLY_PUSH_DIAG__?: NotificationDiagnosticReport }).__LOOPLY_PUSH_DIAG__ =
+      report;
+  }
+
+  console.groupCollapsed('[LoopLy Push Diagnostic Audit]', backgroundReady ? 'READY' : 'ACTION NEEDED');
+  console.table({
+    platform: report.platform,
+    permission: report.permission,
+    apiReachable: report.apiReachable,
+    htmlFallbackBug: report.apiReturningHtmlFallback,
+    webPushVapidWorking: report.webPushVapidWorking,
+    fcmInitialized: report.fcmInitialized,
+    fcmTokenPresent: report.fcmTokenPresent,
+    fcmTokenSavedInFirestore: report.fcmTokenSavedInFirestore,
+    fcmServerSenderConfigured: report.fcmServerSenderConfigured,
+    fcmSwAccessible: report.fcmSwAccessible,
+    backgroundReady: report.backgroundReady,
+  });
+  console.log('Service Workers:', report.swRegistrations);
+  if (report.warnings.length > 0) {
+    console.warn('Warnings:', report.warnings);
+  }
+  console.groupEnd();
+
+  return report;
 }

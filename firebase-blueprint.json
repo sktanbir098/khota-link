@@ -547,7 +547,7 @@
     },
     "MessageChunk": {
       "title": "MessageChunk",
-      "description": "Ordered base64 chunk for larger file attachments (>550KB, up to 5MB) inside a chat message.",
+      "description": "Ordered base64 chunk for larger file attachments (>750KB, up to 100MB) inside a chat message.",
       "type": "object",
       "properties": {
         "messageId": {

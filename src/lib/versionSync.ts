@@ -5,8 +5,10 @@ import { getLoopLyBridge, getNativeOtaInfo, isNativeApkRuntime } from './wifiLan
 declare const __LOOPLY_BUILD_VERSION__: string | undefined;
 
 const SYNCED_VERSION_STORAGE_KEY = 'looply_synced_version_v1';
+const ACKNOWLEDGED_SERVER_VERSION_KEY = 'looply_acknowledged_server_ver_v1';
 const DISMISSED_UPDATE_SESSION_KEY = 'looply_dismissed_update_ver_v1';
-const FALLBACK_PUBLIC_ORIGIN =
+const RELOADED_FOR_VERSION_KEY = 'looply_reloaded_for_ver_v1';
+export const PUBLIC_CLOUD_RUN_ORIGIN =
   'https://ais-pre-o7gpgx2gtgxajubxpincl3-190860348478.asia-southeast1.run.app';
 
 export type VersionSyncPhase =
@@ -61,19 +63,65 @@ function saveAppVersion(version: string): void {
   }
 }
 
+function getAcknowledgedServerVersion(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(ACKNOWLEDGED_SERVER_VERSION_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveAcknowledgedServerVersion(version: string): void {
+  if (typeof window === 'undefined' || !version) return;
+  try {
+    window.localStorage.setItem(ACKNOWLEDGED_SERVER_VERSION_KEY, version);
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
+function hasAlreadyReloadedForVersion(version: string): boolean {
+  if (typeof window === 'undefined' || !version) return false;
+  try {
+    return window.sessionStorage.getItem(RELOADED_FOR_VERSION_KEY) === version;
+  } catch {
+    return false;
+  }
+}
+
+function markReloadedForVersion(version: string): void {
+  if (typeof window === 'undefined' || !version) return;
+  try {
+    window.sessionStorage.setItem(RELOADED_FOR_VERSION_KEY, version);
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
 // Record compiled build version into localStorage once when a fresh bundle boots
 if (typeof window !== 'undefined') {
   const compiled =
     typeof __LOOPLY_BUILD_VERSION__ === 'string' ? __LOOPLY_BUILD_VERSION__.trim() : '';
-  if (compiled && getSavedAppVersion() !== compiled) {
-    saveAppVersion(compiled);
+  if (compiled) {
+    if (getSavedAppVersion() !== compiled) {
+      saveAppVersion(compiled);
+    }
+    if (getAcknowledgedServerVersion() !== compiled) {
+      // Clear stale acknowledgment only when bundle binary itself advances
+      const ack = getAcknowledgedServerVersion();
+      if (!ack) saveAcknowledgedServerVersion(compiled);
+    }
   }
 }
 
 export function isUpdateReminderDismissed(version: string): boolean {
   if (typeof window === 'undefined' || !version) return false;
   try {
-    return window.sessionStorage.getItem(DISMISSED_UPDATE_SESSION_KEY) === version;
+    if (window.sessionStorage.getItem(DISMISSED_UPDATE_SESSION_KEY) === version) {
+      return true;
+    }
+    return getAcknowledgedServerVersion() === version;
   } catch {
     return false;
   }
@@ -106,7 +154,7 @@ export function resolveVersionSyncBaseUrl(): string {
   ) {
     return pubOrigin.replace(/\/+$/, '');
   }
-  return FALLBACK_PUBLIC_ORIGIN;
+  return PUBLIC_CLOUD_RUN_ORIGIN;
 }
 
 export async function checkAppUpdateAvailable(): Promise<AppUpdateInfo> {
@@ -127,6 +175,9 @@ export async function checkAppUpdateAvailable(): Promise<AppUpdateInfo> {
       cache: 'no-store',
     });
     if (!res.ok) return fallback;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) return fallback;
+
     const data = (await res.json()) as {
       version?: string;
       releaseNote?: string;
@@ -135,13 +186,25 @@ export async function checkAppUpdateAvailable(): Promise<AppUpdateInfo> {
     const latestVersion = typeof data.version === 'string' ? data.version.trim() : '';
     if (!latestVersion) return fallback;
 
+    // Never re-prompt if user is already on this exact version or already synced it
+    const saved = getSavedAppVersion();
+    const acknowledged = getAcknowledgedServerVersion();
+    if (latestVersion === currentVersion || latestVersion === acknowledged) {
+      return {
+        updateAvailable: false,
+        currentVersion: currentVersion || saved,
+        latestVersion,
+        releaseNote: typeof data.releaseNote === 'string' ? data.releaseNote.trim() : '',
+        updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now(),
+      };
+    }
+
     let swWaiting = false;
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !isNativeApkRuntime()) {
       const reg = await navigator.serviceWorker.getRegistration().catch(() => undefined);
       swWaiting = Boolean(reg?.waiting);
     }
 
-    const saved = getSavedAppVersion();
     const mismatchRunning = Boolean(currentVersion && currentVersion !== latestVersion);
     const mismatchSaved = Boolean(saved && saved !== latestVersion);
 
@@ -340,6 +403,7 @@ export async function performInAppVersionSync(
 
   const baseUrl = resolveVersionSyncBaseUrl();
   const prevVersion = getRunningAppVersion() || getSavedAppVersion();
+  const prevAcknowledged = getAcknowledgedServerVersion();
   let serverVersion = '';
 
   try {
@@ -369,7 +433,12 @@ export async function performInAppVersionSync(
 
     const otaOutcome = await new Promise<'updated' | 'uptodate' | 'error'>((resolve) => {
       if (!bridge?.checkOtaNow) {
-        resolve(forceRefresh || !prevVersion || prevVersion !== serverVersion ? 'updated' : 'uptodate');
+        const shouldReload =
+          Boolean(forceRefresh) &&
+          Boolean(serverVersion) &&
+          prevVersion !== serverVersion &&
+          !hasAlreadyReloadedForVersion(serverVersion);
+        resolve(shouldReload ? 'updated' : 'uptodate');
         return;
       }
       let settled = false;
@@ -387,7 +456,8 @@ export async function performInAppVersionSync(
         } else if (detail.status === 'updated' || detail.status === 'ready') {
           finish('updated');
         } else if (detail.status === 'uptodate') {
-          finish(forceRefresh || !prevVersion || (Boolean(serverVersion) && prevVersion !== serverVersion) ? 'updated' : 'uptodate');
+          // If native OTA zip is already up to date, NEVER reload infinitely
+          finish('uptodate');
         } else if (detail.status === 'error') {
           finish('error');
         }
@@ -395,8 +465,8 @@ export async function performInAppVersionSync(
       window.addEventListener('looply:ota-status', onOtaStatus);
       bridge.checkOtaNow();
       window.setTimeout(() => {
-        finish(forceRefresh || !prevVersion || (Boolean(serverVersion) && prevVersion !== serverVersion) ? 'updated' : 'uptodate');
-      }, 6000);
+        finish('uptodate');
+      }, 6500);
     });
 
     if (otaOutcome === 'error') {
@@ -404,10 +474,16 @@ export async function performInAppVersionSync(
       return { status: 'error' };
     }
 
-    if (otaOutcome === 'updated') {
-      if (serverVersion) saveAppVersion(serverVersion);
+    if (serverVersion) {
+      saveAcknowledgedServerVersion(serverVersion);
+      saveAppVersion(serverVersion);
+    }
+
+    // Only reload when OTA genuinely applied a new zip bundle AND we have not already reloaded for this version
+    if (otaOutcome === 'updated' && !hasAlreadyReloadedForVersion(serverVersion)) {
+      if (serverVersion) markReloadedForVersion(serverVersion);
       onProgress({ phase: 'applying', percent: 94, version: serverVersion });
-      await new Promise((r) => window.setTimeout(r, 650));
+      await new Promise((r) => window.setTimeout(r, 450));
       onProgress({ phase: 'applying', percent: 100, version: serverVersion });
       window.location.reload();
       return { status: 'updated', version: serverVersion };
@@ -417,22 +493,30 @@ export async function performInAppVersionSync(
     return { status: 'uptodate', version: serverVersion };
   }
 
-  // PWA / Web runtime: pull latest Service Worker + clear stale caches if version changed
+  // PWA / Web runtime: pull latest Service Worker + clear stale caches only if genuinely new
   const swUpdated = await syncServiceWorkerUpdate();
-  const versionChanged = !prevVersion || (Boolean(serverVersion) && prevVersion !== serverVersion);
+  const versionChanged =
+    Boolean(serverVersion) &&
+    serverVersion !== prevVersion &&
+    serverVersion !== prevAcknowledged &&
+    !hasAlreadyReloadedForVersion(serverVersion);
 
-  if (forceRefresh || swUpdated || versionChanged) {
+  if (serverVersion) {
+    saveAcknowledgedServerVersion(serverVersion);
+    saveAppVersion(serverVersion);
+  }
+
+  if (swUpdated || (forceRefresh && versionChanged)) {
     onProgress({ phase: 'downloading', percent: 76, version: serverVersion });
     await clearAppBundleCaches();
-    if (serverVersion) saveAppVersion(serverVersion);
+    if (serverVersion) markReloadedForVersion(serverVersion);
     onProgress({ phase: 'applying', percent: 94, version: serverVersion });
-    await new Promise((r) => window.setTimeout(r, 650));
+    await new Promise((r) => window.setTimeout(r, 450));
     onProgress({ phase: 'applying', percent: 100, version: serverVersion });
     window.location.reload();
     return { status: 'updated', version: serverVersion };
   }
 
-  if (serverVersion) saveAppVersion(serverVersion);
   onProgress({ phase: 'uptodate', percent: 100, version: serverVersion });
   return { status: 'uptodate', version: serverVersion };
 }

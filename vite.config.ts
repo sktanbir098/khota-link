@@ -35,7 +35,8 @@ export default defineConfig(() => {
             'Real-time & offline chat via Gmail, Invite Code, Offline QR/Code P2P, and Web Bluetooth.',
           start_url: '/',
           scope: '/',
-          display: 'standalone',
+          display: 'fullscreen',
+          display_override: ['fullscreen', 'standalone'],
           orientation: 'any',
           theme_color: '#0c0d10',
           background_color: '#0c0d10',
@@ -74,7 +75,7 @@ export default defineConfig(() => {
         injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/*.zip'],
-          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         },
         devOptions: {
           enabled: true,
@@ -97,6 +98,14 @@ export default defineConfig(() => {
           const distAssets = path.resolve(import.meta.dirname, 'dist/src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'app-version.json'),
+              JSON.stringify({ version: buildVersion, builtAt: Date.now() }, null, 2),
+              'utf8'
+            );
+            fs.writeFileSync(path.join(distDir, '.looply_version'), buildVersion, 'utf8');
           }
         },
       },
